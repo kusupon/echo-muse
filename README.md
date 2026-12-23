@@ -1,25 +1,28 @@
-# echo-muse
+# echo-muse-ha
 
-[nuitsjp/echo-muse](https://github.com/nuitsjp/echo-muse) のフォークです。第1世代 Echo Show 5 での利用を想定していますが、実機ではまだ検証していません。
-
+[nuitsjp/echo-muse](https://github.com/nuitsjp/echo-muse) のフォークです。主にHome Assistantとの連携機能を追加しています（Echo Show 5第一世代で動作確認済み）
 ## 変更点
+<img width="960" height="480" alt="echo" src="https://github.com/user-attachments/assets/99439b42-2ed1-4a6d-8849-c7a062493d13" />
 
-- 待機画面のレイアウトを変更しました
+- **待機画面のレイアウトの変更**
   - 左側に時計・日付と室温・湿度・CO₂ を並べ、右側に Muse のアバターと2つの照明スイッチ、接続状態を示す点を配置しています
   - 下部の「タップして話す」ボタンをマイクアイコンに変えました
   - 時計をタップしても設定画面を開けるようにしています
-- Home Assistant との連携機能と設定画面を追加しました（`app/src/main/java/jp/nuits/echomuse/home/`、`ui/`）
+  
+- **Home Assistant との連携機能と設定画面の追加**（`app/src/main/java/jp/nuits/echomuse/home/`、`ui/`）
   - REST API で機器を検索し、WebSocket で状態を同期しながら照明（`light` / `switch`）を操作できます
   - センサーの単位換算や独自表記の指定、照明ボタンのアイコン変更（6種類）に対応しています
   - 接続先とトークンは Android Keystore で暗号化して保存します
-- Muse が休止している間も照明を操作できるようにしました
-  - 休止案内画面の左上に「ダッシュボードに戻る」を追加しており、戻ったあともアバターをタップすれば復帰案内を再表示できます
-- RAM 1 GB の端末向けに軽量化しました
+  - Muse が休止している間も照明を操作できるようにしています
+    - 休止案内画面の左上に「ダッシュボードに戻る」を追加しており、戻ったあともアバターをタップすれば復帰案内を再表示できます
+   
+- **軽量化**
   - 設定画面を開いている間は待機動画を止めるようにしています
   - アバター画像を縮小して読み込むようにし、静止画がないときは動画の先頭フレームを表示します
   - 時計やモーションの更新ループを減らしました
 
-### Home Assistant の設定
+### Home Assistant の設定方法
+<img width="960" height="480" alt="image" src="https://github.com/user-attachments/assets/7c1f857a-36bf-4e09-afd1-2e0785a3402c" />
 
 1. アバター右上の色付きの点、または設定画面右上の「Home Assistant」から設定を開きます
 2. 接続先 URL（HTTPS / WSS のみ対応。例：`https://ha.example.org`、`wss://ha.example.org/api/websocket`）と長期アクセストークンを入力します
