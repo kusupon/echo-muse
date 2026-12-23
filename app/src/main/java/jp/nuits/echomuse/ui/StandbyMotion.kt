@@ -1,84 +1,111 @@
 package jp.nuits.echomuse.ui
 
 import android.animation.ValueAnimator
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.View
+import kotlin.math.PI
+import kotlin.math.sin
 import kotlin.random.Random
 
 internal class StandbyMotion(
-    private val panel: View,
+    private val panel: HomePanel,
     private val lake: View,
     private val shade: View,
-    private val portrait: View,
-    private val clock: View,
-    private val talk: View,
-    private val icons: List<View>,
-) {
-    private var left = false
+    private val night: () -> Boolean,
+) : Runnable {
+    private val handler = Handler(Looper.getMainLooper())
+    private var active = false
     private var held = false
-    private var nextWalk = 0L
-    private var nextShift = 0L
+    private var swapped = false
     private var drift = 0
     private val shifts = listOf(4f to -3f, -3f to 4f, 3f to 3f, -4f to -4f)
-    private val animator = ValueAnimator.ofFloat(0f, 1f)
+    private var nextShift = 0L
+    private var nextWalk = 0L
+    private val shift = ValueAnimator.ofFloat(0f, 1f).apply { duration = 2_000L }
+    private val walk = ValueAnimator.ofFloat(0f, 1f)
+
+    init {
+        positionBackground(0f)
+    }
+
+    private fun positionBackground(progress: Float) {
+        lake.translationX = 55f - 110f * progress
+        shade.alpha = progress
+    }
+
+    fun setActive(enabled: Boolean) {
+        if (active == enabled) return
+        active = enabled
+        if (enabled) {
+            val now = SystemClock.uptimeMillis()
+            nextShift = now + 30_000L
+            nextWalk = now + Random.nextLong(300_000L, 600_001L)
+            schedule()
+        } else {
+            handler.removeCallbacks(this)
+            held = false
+            // A call or dialog must never leave partially crossed columns on return.
+            if (shift.isStarted) shift.end()
+            if (walk.isStarted) walk.end()
+        }
+    }
 
     fun touch(down: Boolean) {
+        if (!active || held == down) return
         held = down
-        if (down) animator.pause() else animator.resume()
-    }
-
-    fun stop() {
-        panel.animate().cancel()
-        if (animator.isStarted) animator.end()
-        held = false
-        nextWalk = 0L
-    }
-
-    fun tick(active: Boolean, night: Boolean) {
-        if (!active) {
-            stop()
-            return
+        if (down) {
+            handler.removeCallbacks(this)
+            shift.pause()
+            walk.pause()
+        } else {
+            shift.resume()
+            walk.resume()
+            schedule()
         }
-        if (held || animator.isStarted) return
+    }
+
+    // Only wake at the next deadline, independently of clock and Home Assistant updates.
+    private fun schedule() {
+        handler.postAtTime(this, minOf(nextShift, nextWalk))
+    }
+
+    override fun run() {
         val now = SystemClock.uptimeMillis()
-        if (nextWalk == 0L) {
-            nextWalk = now + Random.nextLong(300_000, 600_001)
-            nextShift = now + 30_000
-        }
-        if (now >= nextWalk) {
-            nextWalk = now + Random.nextLong(300_000, 600_001)
-            start(night)
-        } else if (now >= nextShift) {
+        if (now >= nextShift) {
+            nextShift = now + 30_000L
             val (x, y) = shifts[drift]
             drift = (drift + 1) % shifts.size
-            panel.animate().translationX(x).translationY(y).setDuration(2000).start()
-            nextShift = now + 30_000
-        }
-    }
-
-    private fun start(night: Boolean) {
-        left = !left
-        val order = if (left) icons else icons.reversed()
-        animator.duration = if (night) 4200 else 3200
-        animator.removeAllUpdateListeners()
-        animator.addUpdateListener {
-            val t = it.animatedFraction
-            val x = if (left) t else 1f - t
-            val lift = (minOf(t, 1 - t) * 3.8f).coerceAtMost(1f)
-            val hop = if (night) 0f else kotlin.math.sin(t * Math.PI * 6).toFloat() * lift
-            lake.translationX = 55 - 110 * x
-            shade.alpha = x
-            // Clock above the portrait, talk button below, in both directions.
-            portrait.move(-480 * x, 48 * lift + 12 * hop, 1 - .49f * lift, 3 * hop)
-            clock.move(442 * x, -104 * lift, 1 - .48f * lift, -3 * hop)
-            talk.move(442 * x, 35 * lift, 1 - .4f * lift, 0f)
-            order.forEachIndexed { i, icon ->
-                val u = ((t - .045f * i) / .91f).coerceIn(0f, 1f)
-                icon.move(442 * (if (left) u else 1 - u), -14 * lift + 5 * hop,
-                    1 - .2f * lift, 6 * hop)
+            val fromX = panel.translationX
+            val fromY = panel.translationY
+            shift.removeAllUpdateListeners()
+            shift.addUpdateListener {
+                panel.translationX = fromX + (x - fromX) * it.animatedFraction
+                panel.translationY = fromY + (y - fromY) * it.animatedFraction
             }
+            shift.start()
         }
-        animator.start()
+        if (now >= nextWalk) {
+            nextWalk = now + Random.nextLong(300_000L, 600_001L)
+            swapped = !swapped
+            val dim = night()
+            walk.duration = if (dim) 4_200L else 3_200L
+            walk.removeAllUpdateListeners()
+            walk.addUpdateListener {
+                val t = it.animatedFraction
+                val x = if (swapped) t else 1f - t
+                positionBackground(x)
+                // Pass above and below one another, clear of the screen edges.
+                val lift = (minOf(t, 1f - t) * 4f).coerceAtMost(1f)
+                val scale = 1f - .55f * lift
+                val hop = if (dim) 0f else sin(t * PI * 6).toFloat() * lift
+                panel.clockColumn.move(480f * x, -118f * lift, scale, -3f * hop)
+                panel.avatarColumn.move(-480f * x, 118f * lift + 6f * hop, scale, 3f * hop)
+            }
+            walk.start()
+        }
+        schedule()
     }
 
     private fun View.move(x: Float, y: Float, scale: Float, angle: Float) {
