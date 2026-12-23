@@ -63,10 +63,14 @@ internal object HomeAssistant {
     }
 
     // Finish a requested save even if a wake word dismisses the dialog mid-write.
-    fun save(config: HomeConfig?, token: String, done: (Boolean) -> Unit) {
+    fun save(config: HomeConfig?, token: String, expected: HomeConfig?, done: (Boolean) -> Unit) {
         val storage = store ?: return done(false)
         scope.launch {
             lock.withLock {
+                if (storage !== store || client.state.value.config != expected) {
+                    done(false)
+                    return@withLock
+                }
                 val saved = try {
                     withContext(Dispatchers.IO) { storage.save(config, token) }
                 } catch (_: Exception) {
@@ -80,6 +84,28 @@ internal object HomeAssistant {
             }
         }
     }
+
+    // Read, modify and encrypt under the same lock as the on-device editor.
+    // Only display preferences cross the command boundary.
+    suspend fun updateDashboard(checkOwner: () -> Unit, change: (HomeConfig) -> HomeConfig): HomeConfig =
+        withContext(Dispatchers.Main.immediate) {
+            lock.withLock {
+                val storage = checkNotNull(store)
+                val current = checkNotNull(client.state.value.config)
+                val next = change(current)
+                require(next.endpoint == current.endpoint)
+                if (current == next) return@withLock current
+                val saved = withContext(Dispatchers.IO) {
+                    val token = storage.savedToken(current.endpoint)
+                    checkOwner()
+                    checkNotNull(storage.save(next, token))
+                }
+                check(store === storage)
+                if (next.ids == current.ids) client.updateAppearance(next)
+                else client.start(next, saved.token)
+                next
+            }
+        }
 }
 
 private class Credentials(val config: HomeConfig, val token: String)

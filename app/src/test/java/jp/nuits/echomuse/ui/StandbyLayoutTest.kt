@@ -78,6 +78,23 @@ class StandbyLayoutTest {
         return found.single { it.isClickable }
     }
 
+    @Test fun modeAndNightChangesApplyAfterTheCurrentCall() {
+        val voice = paired.copy(callPhase = CallPhase.LISTENING)
+        render(voice)
+        val updated = voice.settings.copy(video = true, nightMode = true, wakeWord = false)
+        render(voice.copy(settings = updated))
+        assertEquals("音声通話", (view("callMode") as TextView).text)
+        assertEquals(View.GONE, view("dimScrimView").visibility)
+        assertEquals(View.GONE, view("callLiveVideoView").visibility)
+        render(paired.copy(settings = updated))
+        assertEquals(View.VISIBLE, view("dimScrimView").visibility)
+        assertTrue(view("talk").isEnabled)
+        ReflectionHelpers.callInstanceMethod<Unit>(activity, "openSettings")
+        assertFalse((view("wakeSwitch") as android.widget.Switch).isChecked)
+        render(voice.copy(settings = updated, activeVideoCall = true))
+        assertEquals("映像通話", (view("callMode") as TextView).text)
+    }
+
     private fun openWallpapers(): AlertDialog {
         render(paired)
         ReflectionHelpers.callInstanceMethod<Unit>(activity, "openSettings")

@@ -936,7 +936,7 @@ class MainActivity : Activity() {
         val modes = row("通話モード", 82)
         modeButtons = listOf("音声", "映像").mapIndexed { index, name ->
             modes.option(name) {
-                if (EchoMuseRuntime.state.value.videoCallEnabled != (index == 1)) EchoMuseRuntime.toggleVideoCallMode()
+                EchoMuseRuntime.setVideoCallMode(index == 1)
             }
         }
         wakeSwitch = android.widget.Switch(context).apply {
@@ -1100,7 +1100,7 @@ class MainActivity : Activity() {
             standbyAvatarVideo.visibility = View.GONE
         }
         // Local clips and the live H.264 stream share the hardware decoder.
-        if (suspended || stage == ScreenStage.SETUP || (stage == ScreenStage.CALL && st.videoCallEnabled)) releaseClip()
+        if (suspended || stage == ScreenStage.SETUP || (stage == ScreenStage.CALL && st.activeVideoCall)) releaseClip()
         when (stage) {
             ScreenStage.STANDBY -> if (!suspended) {
                 if (clipTarget === callAvatarVideo) releaseClip()
@@ -1177,7 +1177,7 @@ class MainActivity : Activity() {
     private fun renderCall(st: EchoMuseUiState) {
         callName.text = st.museName
         callMode.text = when {
-            !st.videoCallEnabled -> "音声通話"
+            !st.activeVideoCall -> "音声通話"
             st.liveVideoActive -> "映像通話  •  LIVE"
             else -> "映像通話"
         }
@@ -1192,10 +1192,10 @@ class MainActivity : Activity() {
             CallPhase.IDLE -> ""
         }
         // Keep the surface attached while waiting for the first live frame.
-        val live = st.videoCallEnabled && st.liveVideoActive
+        val live = st.activeVideoCall && st.liveVideoActive
         callLiveVideoView.visibility = when {
             live -> View.VISIBLE
-            st.videoCallEnabled -> View.INVISIBLE
+            st.activeVideoCall -> View.INVISIBLE
             else -> View.GONE
         }
         if (live && st.liveVideoWidth > 0 && st.liveVideoHeight > 0 &&
@@ -1205,7 +1205,7 @@ class MainActivity : Activity() {
             applyAspectFitMatrix(callLiveVideoView, lastLiveVideoW, lastLiveVideoH)
         }
         val assets = st.avatarAssets
-        val clip = if (st.videoCallEnabled || assets.ownerKey != st.pairedOwnerKey) null else when (st.callPhase) {
+        val clip = if (st.activeVideoCall || assets.ownerKey != st.pairedOwnerKey) null else when (st.callPhase) {
             CallPhase.CONNECTING, CallPhase.WAKING_VM -> assets.wakingClip
             CallPhase.THINKING -> assets.workingClip
             else -> assets.idleClip

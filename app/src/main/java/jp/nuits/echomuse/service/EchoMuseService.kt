@@ -30,7 +30,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -51,6 +50,7 @@ import jp.nuits.echomuse.audio.AndroidMic24kCapture
 import jp.nuits.echomuse.audio.EarconPlayer
 import jp.nuits.echomuse.home.HomeAssistant
 import jp.nuits.echomuse.ui.MainActivity
+import jp.nuits.echomuse.ui.WallpaperStore
 import jp.nuits.muse.audio.AndroidPcm24kTrack
 import jp.nuits.muse.audio.AndroidSoundPlayer
 import jp.nuits.muse.audio.SoundPlayer
@@ -129,8 +129,7 @@ data class EchoMuseUiState(
     val pairingWindowOpen: Boolean = false,
     val pairingRemainingSec: Int = 0,
     val pairingStatusText: String = "",
-    val wakeWordEnabled: Boolean = true,
-    val wakeSensitivity: WakeSensitivity = WakeSensitivity.DEFAULT,
+    val settings: DeviceSettings = DeviceSettings(),
     val wakeListeningActive: Boolean = false,
     val hardwareMicMuted: Boolean = false,
     val micRms: Int = 0,
@@ -139,8 +138,7 @@ data class EchoMuseUiState(
     val transcriptText: String = "",
     val hangupSeconds: Int = 0,
     val pinnedNotice: String = "",
-    val nightDimEnabled: Boolean = false,
-    val videoCallEnabled: Boolean = false,
+    val activeVideoCall: Boolean = false,
     val avatarAssets: AvatarAssets = AvatarAssets(),
     val liveVideoActive: Boolean = false,
     val liveVideoWidth: Int = 0,
@@ -151,6 +149,11 @@ data class EchoMuseUiState(
     val setupOverrideStep: Int? = null, // null = automatic, 1 = Token step, 2 = BLE Pairing step
     val postHangupGuardUntilElapsedMs: Long = 0L,
 ) {
+    val nightDimEnabled get() = settings.nightMode
+    val videoCallEnabled get() = settings.video
+    val wakeWordEnabled get() = settings.wakeWord
+    val wakeSensitivity get() = settings.sensitivity
+
     internal fun observeVm(owner: String, vmId: String, suspended: Boolean): EchoMuseUiState {
         if (!isPaired || pairedOwnerKey != owner || linkConnected) return this
         // Keep the notice until the control link registers, even if the VM is already starting.
@@ -329,6 +332,9 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 
 - Supports hands-free realtime voice conversations and live captions on screen.
 - Supports `echomuse.health` to inspect `sdk_version`, uptime, memory, and wake-word status.
+- Use settings.get and settings.set_* for persistent device preferences. Night mode dims the display outside calls. Changing call mode affects the next call. Disabling Hey Muse leaves tap-to-talk available.
+- Use dashboard.get and dashboard.set_* to configure displayed entities, icons and units. These commands do not control appliances. Never request tokens or change pairing. Ask for the exact entity ID if unknown.
+- Save attached photos under workspace/ on this VM (JPEG, PNG or WebP, each up to 1 MiB). Use wallpaper.set for one photo, wallpaper.set_slideshow for 2-6 photos in order, wallpaper.set_interval to adjust timing only, or wallpaper.reset to clear all photos. Only report success after the command succeeds.
 - Supports `display.card` to pin or clear a short reminder or status note on the ambient clock screen.
 - Supports `sound.play` to play an MP3 file stored on this VM (up to 512 KiB and 30 seconds).
 - Use `audio.set_volume` for media volume and `display.set_brightness` for system brightness. Both take an integer percent (0-100).
@@ -339,6 +345,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         val ctx = context.applicationContext
         synchronized(this) {
             if (appContext == null) {
+                val saved = DeviceSettings.load(ctx)
+                _state.update { it.copy(settings = saved) }
                 appContext = ctx
                 val dir = File(ctx.filesDir, "musegadget")
                 storeDir = dir
@@ -366,8 +374,21 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         }
     }
 
-    fun toggleVideoCallMode() {
-        _state.update { it.copy(videoCallEnabled = !it.videoCallEnabled) }
+    // Serialize the state change and preference edit across touch, ADB and Link commands.
+    @Synchronized
+    private fun changeSettings(change: (DeviceSettings) -> DeviceSettings): DeviceSettings {
+        val previous = _state.value.settings
+        val next = change(previous)
+        if (next != previous) {
+            appContext?.let { next.save(it) }
+            _state.update { it.copy(settings = next) }
+            if (next.wakeWord != previous.wakeWord) detectorResetRequested.set(true)
+        }
+        return next
+    }
+
+    fun setVideoCallMode(enabled: Boolean) {
+        changeSettings { it.copy(video = enabled) }
     }
 
     internal fun attachStoreForTest(
@@ -503,18 +524,15 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
     }
 
     fun setWakeWordEnabled(enabled: Boolean) {
-        _state.update { it.copy(wakeWordEnabled = enabled) }
-        detectorResetRequested.set(true)
+        changeSettings { it.copy(wakeWord = enabled) }
     }
 
     fun setWakeSensitivity(next: WakeSensitivity) {
-        if (_state.value.wakeSensitivity == next) return
-        _state.update { it.copy(wakeSensitivity = next) }
-        restartAudioLoop()
+        changeSettings { it.copy(sensitivity = next) }
     }
 
     fun toggleNightDim() {
-        _state.update { it.copy(nightDimEnabled = !it.nightDimEnabled) }
+        changeSettings { it.copy(nightMode = !it.nightMode) }
     }
 
     fun startBlePairing(timeoutSec: Int = 600) {
@@ -757,7 +775,6 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                         isPaired = true,
                         linkConnected = true,
                         linkStatusText = "Muse 接続済み",
-                        wakeWordEnabled = true,
                         callPhase = CallPhase.IDLE,
                         hangupSeconds = 0,
                         setupOverrideStep = null,
@@ -817,6 +834,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             return
         }
 
+        val useVideoCall = _state.value.videoCallEnabled
         val callGen: Long
         synchronized(callLock) {
             if (activeCallGen != 0L) {
@@ -846,6 +864,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             if (isCallGenActive(callGen)) {
                 s.copy(
                     callPhase = CallPhase.CONNECTING,
+                    activeVideoCall = useVideoCall,
                     hangupSeconds = 0,
                     transcriptText = "",
                     liveVideoActive = false,
@@ -1138,7 +1157,6 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                         },
                     )
 
-                val useVideoCall = _state.value.videoCallEnabled
                 h264Decoder.resetSession()
 
                 suspend fun runOnSession(session: LinkSession, usedPrewarmed: Boolean) {
@@ -2076,6 +2094,39 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         val percentParam = mapOf(
             "percent" to Parameter(JsonType.INTEGER, "Absolute percentage from 0 to 100 inclusive."),
         )
+        val settings = SettingsCommands(
+            checkOwner = {
+                if (store?.matchesPairing(ownerKey) != true || !session.isReadyAndOpen) {
+                    throw CommandFailure("unpaired", "Device session is no longer active")
+                }
+            },
+            report = {
+                val ctx = appContext ?: throw CommandFailure("unavailable", "Device unavailable")
+                val result = _state.value.settings.report()
+                ctx.getSystemService(AudioManager::class.java)?.let { audio ->
+                    val stream = AudioManager.STREAM_MUSIC
+                    val max = audio.getStreamMaxVolume(stream)
+                    if (max > 0) result.put("volume_percent", (audio.getStreamVolume(stream) * 100.0 / max).roundToInt())
+                }
+                val brightness = Settings.System.getInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS, -1)
+                if (brightness >= 0) result.put("brightness_percent", (brightness.coerceAtMost(255) * 100.0 / 255).roundToInt())
+                result
+            },
+            edit = ::changeSettings,
+            wallpaper = {
+                val context = appContext ?: throw CommandFailure("unavailable", "Device unavailable")
+                WallpaperStore.shared(context.filesDir)
+            },
+            download = { path ->
+                val (status, bytes) = session.request("GET", path, headers = listOf(
+                    NoiseHeader("x-request-id", java.util.UUID.randomUUID().toString()),
+                    NoiseHeader("x-app-id", "musegadget"),
+                    NoiseHeader("Accept", "image/jpeg,image/png,image/webp"),
+                ), timeoutMs = 20_000L)
+                if (status != 200) throw CommandFailure("download_failed", "Check the image path on this VM")
+                bytes
+            },
+        )
         return listOf(
             session.soundPlayCommand(player),
             Command(
@@ -2099,7 +2150,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 description = "Set manual system brightness. Zero means minimum, not screen off. Night dim still overrides brightness outside calls.",
                 required = percentParam,
             ) { params -> invokeGuarded("display.set_brightness", params) },
-        ) + MediaControls.descriptions.map { (name, description) ->
+        ) + settings.commands() + MediaControls.descriptions.map { (name, description) ->
             Command(name = name, description = description) { params -> invokeGuarded(name, params) }
         }
     }
@@ -2212,21 +2263,10 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         }
     }
 
-    private fun restartAudioLoop() {
-        val prev = audioLoopJob
-        audioLoopJob = null
-        ensureAudioLoop(waitForPrevious = prev)
-    }
-
-    private fun ensureAudioLoop(waitForPrevious: Job? = null) {
+    @Synchronized
+    private fun ensureAudioLoop() {
         if (audioLoopJob?.isActive == true) return
         audioLoopJob = scope.launch {
-            if (waitForPrevious != null) {
-                try {
-                    waitForPrevious.cancelAndJoin()
-                } catch (_: Exception) {
-                }
-            }
             while (isActive) {
                 if (!_state.value.hasMicPermission) {
                     _state.update { it.copy(wakeListeningActive = false) }
@@ -2234,10 +2274,11 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     continue
                 }
                 var record: AudioRecord? = null
-                var detector: WakeWordDetector? = null
+                var detectorToClose: WakeWordDetector? = null
                 try {
-                    val sensitivity = _state.value.wakeSensitivity
-                    detector = WakeWordDetector(sensitivity)
+                    var sensitivity = _state.value.wakeSensitivity
+                    var detector = WakeWordDetector(sensitivity)
+                    detectorToClose = detector
                     record = AndroidMic24kCapture().openRecord()
                     record.startRecording()
 
@@ -2301,6 +2342,13 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 
                         var woke = false
                         if (shouldDetect) {
+                            // Keep the microphone and the active call intact when sensitivity changes.
+                            if (sensitivity != curState.wakeSensitivity) {
+                                detector.close()
+                                sensitivity = curState.wakeSensitivity
+                                detector = WakeWordDetector(sensitivity)
+                                detectorToClose = detector
+                            }
                             woke = detector.feed24k(frameShorts, readTotal)
                         }
 
@@ -2337,7 +2385,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     } catch (_: Exception) {
                     }
                     try {
-                        detector?.close()
+                        detectorToClose?.close()
                     } catch (_: Exception) {
                     }
                 }

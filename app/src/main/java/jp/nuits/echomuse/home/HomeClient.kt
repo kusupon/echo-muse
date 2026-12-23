@@ -55,6 +55,13 @@ internal class HomeClient(
     }
 
     @Synchronized
+    fun updateAppearance(config: HomeConfig) {
+        val current = mutable.value
+        check(current.config?.endpoint == config.endpoint && current.config.ids == config.ids)
+        mutable.value = current.copy(config = config)
+    }
+
+    @Synchronized
     fun start(config: HomeConfig, token: String) {
         disconnect()
         backoff = retryMs
@@ -110,7 +117,7 @@ internal class HomeClient(
 
             private fun reject(reason: Link) {
                 disconnect()
-                mutable.value = HomeState(config, reason)
+                mutable.value = HomeState(mutable.value.config, reason)
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) = retry(webSocket)
@@ -127,13 +134,13 @@ internal class HomeClient(
                 synchronized(this@HomeClient) {
                     if (socket !== webSocket) return
                     disconnect()
-                    mutable.value = HomeState(config, Link.RETRY)
+                    mutable.value = HomeState(mutable.value.config, Link.RETRY)
                     val wait = backoff
                     backoff = (backoff * 2).coerceAtMost(60_000)
                     timer = scope.launch {
                         delay(wait)
                         synchronized(this@HomeClient) {
-                            if (timer === coroutineContext[Job]) connect(config, token)
+                            if (timer === coroutineContext[Job]) connect(checkNotNull(mutable.value.config), token)
                         }
                     }
                 }

@@ -9,6 +9,31 @@ Meta の `muse-gadget-sdk` に対する仕様追随、公式テストベクタ�
 - チャット本文の抽出、汎用的な端末の遠隔操作、Wi-Fi 設定、他機種のファームウェアは対象外。Echo Muse は `echomuse.health`（利用中の `muse-gadget-android` タグを返す `sdk_version` を含む）、`display.card`、`sound.play`、`device.guide` と以下の端末操作コマンドを公開する（`device.*` は SDK 予約接頭辞のため `device.health` は `echomuse.health` に改名した）。
 - `SavedPairing` は `pairing_id` フィールドを必須とする。`pairing_id` を持たない旧形式の `pairing.json` は読み込まれないため、更新後は再ペアリングが必要。
 
+<a id="settings-commands"></a>
+## Muse からの設定変更
+
+Echo Show の制御接続で次のコマンドを登録します。設定値を直接指定するため、同じ変更を繰り返してもオンとオフが反転しません。
+
+| コマンド | 引数と動作 |
+|---|---|
+| `settings.get` | 音量とシステムの画面輝度を取得できる場合は百分率で返し、夜間モード、次の通話モード、ウェイクワードの設定、壁紙の種類も返します |
+| `settings.set_night_mode` | `enabled` に真偽値を指定します。通話中は減光しません |
+| `settings.set_call_mode` | `mode` に `audio` または `video` を指定します。進行中の通話には影響しません |
+| `settings.set_wake_word` | `enabled` に真偽値を指定します。マイクボタンは引き続き使えます |
+| `settings.set_sensitivity` | `level` に `low`、`default`、`high` のいずれかを指定します |
+| `wallpaper.set` | `path` に Muse の仮想マシン上の画像を指定します。例として `workspace/sunset.jpg` が使えます |
+| `wallpaper.set_slideshow` | `paths` に 2〜6 枚の画像パスを表示順に並べた配列を指定し、壁紙一式を入れ替えます。`interval_minutes` を省略すると現在の間隔を維持します |
+| `wallpaper.set_interval` | `interval_minutes` に 1、5、15、30、60、360、720、1440 のいずれかを分単位で指定します。表示中の写真から新しい間隔で再開します |
+| `wallpaper.reset` | 登録済みの壁紙をすべて外し、ダッシュボードと休止画面を標準の湖の画像に戻します |
+| `dashboard.get` | 各表示欄のエンティティ ID、単位、アイコンを返します |
+| `dashboard.set_entity` | `slot` と `entity_id` を指定します。空文字で割り当てを解除できますが、1 件以上は残してください |
+| `dashboard.set_icon` | 照明の `slot` と `icon` を指定します。アイコンは `bulb`、`monitor`、`desk`、`ceiling`、`plug`、`power` から選べます |
+| `dashboard.set_unit` | センサーの `slot` と `unit` を指定します。自動は `auto`、非表示は `hidden`、換算は画面と同じ単位、独自表記は 6 文字以内です |
+
+センサーの `slot` は `temperature`、`humidity`、`co2`、照明は `light`、`monitor_light` です。例えばモニターライトのアイコンを変更するには、`dashboard.set_icon` に `{"slot":"monitor_light","icon":"desk"}` を渡します。変更には本体での Home Assistant の初期設定が必要です。エンティティ ID は手入力時と同じく形式と種類を検証します。実在しない ID を指定すると値を取得できません。接続先やトークンは返しません。
+
+壁紙は `workspace/` 内の静止画を使います。対応形式は JPEG、PNG、WebP で、1 枚あたりの上限は 1 MiB、2400 万画素です。外部 URL は受け付けません。1 枚でも読み込みや保存に失敗したときは従来の壁紙一式を維持します。`settings.get` で登録枚数の `wallpaper_count` と間隔の `interval_minutes` を確認できます。
+
 ## 効果音・通知音の再生（`sound.play`）
 
 `muse-gadget-android` の `AndroidSoundPlayer` と `LinkSession.soundPlayCommand` により、`sound.play` コマンドを公開する。

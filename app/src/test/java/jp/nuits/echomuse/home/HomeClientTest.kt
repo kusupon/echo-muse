@@ -62,6 +62,24 @@ class HomeClientTest {
         return socket
     }
 
+    @Test fun appearanceChangesKeepSubscriptionAndLiveState() {
+        start()
+        val socket = subscribe()
+        socket.send("""{"type":"event","id":1,"event":{"a":{"light.desk":{"s":"off"}}}}""")
+        val initial = awaitState { it.link == Link.ONLINE }
+        val next = initial.config!!.copy(icons = mapOf(Slot.LIGHT to ButtonIcon.PLUG))
+        client.updateAppearance(next)
+        assertEquals(initial.copy(config = next), client.state.value)
+        socket.send("""{"type":"event","id":1,"event":{"c":{"light.desk":{"+":{"s":"on"}}}}}""")
+        assertEquals(next, awaitState { it.entities["light.desk"]?.on == true }.config)
+        assertEquals(1, server.requestCount)
+        enqueue()
+        socket.close(1000, "reconnect after changing icon")
+        val fresh = subscribe()
+        fresh.send("""{"type":"event","id":1,"event":{"a":{"light.desk":{"s":"off"}}}}""")
+        assertEquals(next, awaitState { it.link == Link.ONLINE }.config)
+    }
+
     @Test fun stateComesFromServerAndCommandsAreNeverReplayed() {
         start()
         val socket = subscribe()

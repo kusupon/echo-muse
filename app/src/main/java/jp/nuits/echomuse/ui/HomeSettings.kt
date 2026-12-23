@@ -262,9 +262,11 @@ internal fun Activity.homeSettings(
         loading?.cancel()
         save.isEnabled = false
         clear.isEnabled = false
-        HomeAssistant.save(config, secret) { ok ->
+        HomeAssistant.save(config, secret, current) { ok ->
             if (ok) dialog.dismiss() else {
-                message.text = "保存できませんでした。トークンを再入力してください。"
+                message.text = if (HomeAssistant.client.state.value.config != current)
+                    "設定が変わりました。開き直してください。"
+                else "保存できませんでした。トークンを再入力してください。"
                 save.isEnabled = true
                 clear.isEnabled = true
             }
