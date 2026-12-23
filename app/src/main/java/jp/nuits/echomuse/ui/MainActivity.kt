@@ -40,6 +40,7 @@ import android.view.View
 import android.view.ViewOutlineProvider
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.Window
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
@@ -333,8 +334,8 @@ class MainActivity : Activity() {
         EchoMuseService.start(this)
 
         buildLayout()
-        applyImmersiveFullscreen()
-        window.decorView.post { applyImmersiveFullscreen() }
+        window.applyImmersiveFullscreen()
+        window.decorView.post { window.applyImmersiveFullscreen() }
         requestRuntimePermissionsIfNeeded()
 
         uiScope.launch {
@@ -355,7 +356,7 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
         ensureScreenUnlockedAndAwake()
-        applyImmersiveFullscreen()
+        window.applyImmersiveFullscreen()
     }
 
     private fun ensureScreenUnlockedAndAwake() {
@@ -369,7 +370,7 @@ class MainActivity : Activity() {
         super.onResume()
         resumed = true
         renderState(EchoMuseRuntime.state.value)
-        applyImmersiveFullscreen()
+        window.applyImmersiveFullscreen()
         EchoMuseRuntime.refreshPermissions()
         val permissions = EchoMuseRuntime.commandPermissions
         permissions.openSettings = ::openCommandSettings
@@ -428,12 +429,12 @@ class MainActivity : Activity() {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        applyImmersiveFullscreen()
+        window.applyImmersiveFullscreen()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) applyImmersiveFullscreen()
+        if (hasFocus) window.applyImmersiveFullscreen()
     }
 
     @Deprecated("Deprecated in Java")
@@ -479,13 +480,6 @@ class MainActivity : Activity() {
         clockJob?.cancel()
         uiScope.cancel()
         super.onDestroy()
-    }
-
-    private fun applyImmersiveFullscreen() {
-        window.insetsController?.let { ctrl ->
-            ctrl.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
-            ctrl.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        }
     }
 
     private fun requestRuntimePermissionsIfNeeded() {
@@ -541,37 +535,9 @@ class MainActivity : Activity() {
         updateClockText()
     }
 
-    private val mint = 0xFF9AF4E3.toInt()
-    private val ink = 0xFF072E36.toInt()
-
-    private fun label(value: String, size: Int, bold: Boolean = false) = TextView(this).apply {
-        text = value
-        setTextSize(TypedValue.COMPLEX_UNIT_PX, size.toFloat())
-        setTextColor(Color.WHITE)
-        gravity = Gravity.CENTER
-        includeFontPadding = false
-        if (bold) typeface = Typeface.DEFAULT_BOLD
-    }
-
-    private fun TextView.icon(id: Int, size: Int, color: Int = Color.WHITE) {
-        val image = getDrawable(id)!!.mutate()
-        image.setTint(color)
-        image.setBounds(0, 0, size, size)
-        compoundDrawablePadding = 10
-        setCompoundDrawables(image, null, null, null)
-    }
-
     // Pixel coordinates match the fixed 960 x 480 Echo Show panel.
     private fun FrameLayout.place(view: View, x: Int, y: Int, w: Int, h: Int) {
         addView(view, FrameLayout.LayoutParams(w, h).apply { leftMargin = x; topMargin = y })
-    }
-
-    private fun roundButton(id: Int, description: String, action: () -> Unit) = label("", 1).apply {
-        background = roundedBg(0x12FFFFFF, 27f, 0x2BFFFFFF, 1)
-        icon(id, 26)
-        setPadding(14, 0, 14, 0)
-        contentDescription = description
-        setOnClickListener { action() }
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
@@ -836,22 +802,21 @@ class MainActivity : Activity() {
 
     private fun buildSettingsOverlay() = FrameLayout(this).apply {
         val overlay = this
-        setBackgroundColor(0xFF11172E.toInt())
+        setBackgroundColor(settingsBackground)
         visibility = View.GONE
         isClickable = true
-        place(label("設定", 30, true), 40, 28, 62, 54)
-        place(roundButton(R.drawable.ic_close, "閉じる") { overlay.visibility = View.GONE }, 866, 28, 54, 54)
+        place(settingsTitle("設定"), 40, settingsTop, 62, 54)
+        place(roundButton(R.drawable.ic_close, "閉じる") { overlay.visibility = View.GONE }, 866, settingsTop, 54, 54)
         fun row(title: String, y: Int): LinearLayout {
             val line = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
             line.addView(label(title, 22).apply { gravity = Gravity.CENTER_VERTICAL }, LinearLayout.LayoutParams(0, 70, 1f))
             place(line, 40, y, 880, 74)
-            if (y > 82) place(View(context).apply { setBackgroundColor(0x21FFFFFF) }, 40, y, 880, 1)
+            if (y > 82) place(View(context).apply { setBackgroundColor(settingsRule) }, 40, y, 880, 1)
             return line
         }
         fun LinearLayout.option(name: String, action: () -> Unit): TextView {
-            val button = label(name, 19, true).apply {
+            val button = choice(name).apply {
                 setPadding(24, 0, 24, 0)
-                background = roundedBg(0x12FFFFFF, 24f, 0x2BFFFFFF, 1)
                 setOnClickListener { action() }
             }
             addView(button, LinearLayout.LayoutParams(WRAP_CONTENT, 48).apply { marginStart = 14 })
@@ -877,14 +842,14 @@ class MainActivity : Activity() {
             sensitivity.option(name) { EchoMuseRuntime.setWakeSensitivity(level) }
         }
         val pairing = row("Bluetooth ペアリング", 304)
-        pairStatus = label("", 17).apply { setTextColor(0xFFB4C1DF.toInt()) }
+        pairStatus = label("", 17).apply { setTextColor(settingsSecondary) }
         pairing.addView(pairStatus)
         pairing.option("再ペアリング") {
             overlay.visibility = View.GONE
             EchoMuseRuntime.openSetupStep(2)
         }
         val token = row("SDKトークン", 378)
-        tokenStatus = label("", 17).apply { setTextColor(0xFFB4C1DF.toInt()) }
+        tokenStatus = label("", 17).apply { setTextColor(settingsSecondary) }
         token.addView(tokenStatus)
         token.option("変更") {
             overlay.visibility = View.GONE
@@ -973,7 +938,7 @@ class MainActivity : Activity() {
         val stage = st.effectiveStage
         if (stage != lastRenderedStage) {
             lastRenderedStage = stage
-            applyImmersiveFullscreen()
+            window.applyImmersiveFullscreen()
             if (stage == ScreenStage.CALL) {
                 // Always dismiss settings overlay when a call starts so the Hang-up button is never covered.
                 settingsOverlay.visibility = View.GONE
@@ -1221,13 +1186,6 @@ class MainActivity : Activity() {
     }
 
     private fun renderSettings(st: EchoMuseUiState) {
-        fun TextView.selectOption(selected: Boolean) {
-            if (tag == selected) return
-            tag = selected
-            isSelected = selected
-            setTextColor(if (selected) ink else Color.WHITE)
-            background = if (selected) roundedBg(mint, 24f) else roundedBg(0x12FFFFFF, 24f, 0x2BFFFFFF, 1)
-        }
         wakeSwitch.isChecked = st.wakeWordEnabled
         sensitivityButtons.forEach { (level, button) -> button.selectOption(level == st.wakeSensitivity) }
         modeButtons.forEachIndexed { i, button -> button.selectOption((i == 1) == st.videoCallEnabled) }
@@ -1348,18 +1306,13 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun roundedBg(
-        fillColor: Int,
-        radiusPx: Float,
-        strokeColor: Int = 0,
-        strokeWidthPx: Int = 0,
-    ): GradientDrawable = GradientDrawable().apply {
-        shape = GradientDrawable.RECTANGLE
-        cornerRadius = radiusPx
-        setColor(fillColor)
-        if (strokeWidthPx > 0) setStroke(strokeWidthPx, strokeColor)
-    }
-
     private fun dp(v: Int): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
+}
+
+internal fun Window.applyImmersiveFullscreen() {
+    insetsController?.let { controller ->
+        controller.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+        controller.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    }
 }
