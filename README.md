@@ -2,7 +2,9 @@
 
 [Echo Muse](https://echo-muse.dev/) · [開発ノート・AI 用プロンプト](https://echo-muse.dev/notes) · [RSS](https://echo-muse.dev/rss.xml) · [更新情報（JSON・プロンプトなし）](https://echo-muse.dev/updates.json)
 
-Amazon Echo Show 5（第2世代 / `C76N8S` / コードネーム `cronos`、LineageOS 18.1）上で Meta の [muse-gadget-sdk](https://github.com/meta/muse-gadget-sdk) プロトコルおよび「Hey Muse」ウェイクワードエンジンをネイティブ動作させ、Alexa のようにハンズフリー音声対話とリアルタイム字幕・公式アバター表示を行う Android スマートディスプレイ実装です。
+Echo Show 5 の LineageOS 向けに、時計と Home Assistant の照明操作を Muse の音声会話と組み合わせた Android アプリです。起動時は待機画面の左側に時計と日付、その下に室温・湿度・CO₂濃度を表示します。右側には Muse のアバターと2つの照明スイッチを配置しています。呼びかけると字幕付きの会話画面に切り替わります。
+
+元の実装は第2世代 (C76N8S / cronos、LineageOS 18.1) 向けです。この版では RAM 1 GB の第1世代を想定し、Android 11 (API 30) 以上、横向き 960 × 480 px を前提にしています。第1世代の実機では未検証です。
 
 ## 構成
 
@@ -14,7 +16,8 @@ Muse Gadget プロトコル（BLE Community Pairing v5、`Noise_XX_25519_AESGCM_
 | --- | --- |
 | `app/src/main/java/jp/nuits/echomuse/audio/` | Echo Muse 固有の 24kHz モノラル `AudioRecord` マイク入力（`AndroidMic24kCapture`）、24kHz PCM 合成チャイム（`EarconPlayer`：検知・接続完了・終了） |
 | `app/src/main/java/jp/nuits/echomuse/service/` | 常駐 ForegroundService（`EchoMuseService`）、音量・明るさ・メディア再生・表示カード・端末状態（`echomuse.health`）・`sound.play` のコマンド連携、`CommandPermissions`、`MediaControls`、ADB 制御用 `AdminCommandReceiver`（`android.permission.DUMP` 保護） |
-| `app/src/main/java/jp/nuits/echomuse/ui/` | Echo Show 5 の 960×480 横長タッチ画面向け UI（四辺外周シグナルフレーム＋左右2カラム構成、焼き付き防止モーション、夜間減光モード） |
+| `app/src/main/java/jp/nuits/echomuse/ui/` | ダッシュボード、焼き付き防止モーション、会話画面、初期設定、夜間減光モード |
+| `app/src/main/java/jp/nuits/echomuse/home/` | Home Assistant の設定保存、WebSocket 接続、状態同期、照明操作 |
 | `scripts/set-sdk-token.ps1` | PC から ADB 経由で SDK トークン（`mgst_...`）の登録と BLE ペアリング受付開始を行う補助スクリプト |
 | `scripts/gpio-privacy-button.kl` | 本体上部マイクミュートボタン（`gpio-privacy-button` / `key 116`）が `Generic.kl` で `POWER`（画面消灯・ロック）に割り当てられるのを防ぎ、`WAKEUP` に分離するためのキーレイアウト定義（`/system/usr/keylayout/gpio-privacy-button.kl`） |
 
@@ -61,7 +64,45 @@ pwsh scripts/set-sdk-token.ps1 mgst_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx 
 3. スマートフォンの **Muse** アプリを開き、**Settings > Devices > Developer mode** で **Allow community devices** を有効にします。
 4. **Settings > Devices > ＋ (Add Device)** から、Echo Show 5 の画面に表示されている **`MuseGadgetXXXXXX`** を選択し、案内される現在の Wi-Fi 接続を選んで完了します。
 
-ペアリング完了後は待機時計画面に移行し、**「Hey Muse」** と話しかけるか画面の **「タップして話す」** を押すだけでリアルタイム音声対話が始まります。
+ペアリングが完了するとダッシュボードが開きます。Hey Muse と話しかけるか、マイクアイコンまたはアバターをタップすると音声会話が始まります。会話が終わるとダッシュボードに戻ります。
+
+マイクの左にある月のボタンを押すと夜間モードになり、太陽のボタンを押すと通常の明るさに戻ります。マイクの右にある歯車からアプリの設定を開けます。
+
+待機画面の背景には、同梱の湖の風景画像を使用します。Muse から待機用のアバター動画が同期されると、音声を消して繰り返し再生します。動画を再生できない間は、同期した静止画か動画の先頭フレームを使います。設定画面を開くと待機動画の再生を止め、会話中は会話画面に再生を切り替えます。
+
+通信エラー時にはアバターかマイクのボタンをタップすると再接続し、長押しすると Wi-Fi 設定が開きます。本体のマイクがオフの場合は、上部のボタンでオンにできます。
+
+### 待機画面の焼き付き防止
+
+待機中は30秒ごとに、背景を除く表示全体を基準位置から上下左右に最大4 px ずらします。5〜10分のランダムな間隔で、時計とセンサーの列が上を、アバターと照明の列が下を通って左右を入れ替えます。左右の入れ替えに合わせて背景が水平方向に110 px 移動し、時計が右側に来ると背景の右側が暗くなります。接続状態を示す点はアバターと一緒に移動します。
+
+画面に触れている間は動きが止まり、指を離すと再開します。設定画面や会話画面では停止します。夜間モードでも焼き付き防止は有効で、左右の入れ替えは通常の3.2秒から4.2秒に延び、アバターが弾む動きはなくなります。
+
+## Home Assistant の設定
+
+1. アバターの右上にある色付きの点をタップします。時計または歯車から本体の設定を開き、右上の Home Assistant を選んでも同じ画面に移れます。
+2. 接続先に `https://ha.example.org` のような URL と、Home Assistant のプロフィールで発行した長期アクセストークンを入力します。`wss://ha.example.org/api/websocket` の形式でも登録できます。端末が証明書を信頼できる HTTPS / WSS の接続先を使用してください。HTTP / WS には対応していません。
+3. 各行の選択ボタンをタップすると、初回は Home Assistant から機器の一覧を取得します。機器名や ID で検索し、候補をタップしてください。長期トークンの右にあるボタンで一覧を再取得できます。ID の直接入力にも対応しています。
+4. 各行の右端から表示単位やアイコンを選び、右上の保存ボタンを押します。変更を保存せずに戻るには、右上の×ボタンを押します。エンティティは1件以上選んでください。使わない欄は空欄にできます。
+5. 接続状態を示す点が緑色に変わったら、各機器の状態を確認します。点が青灰色なら未設定、黄色なら接続中、赤色ならエラーを示します。センサーが未検出の場合や照明のボタンが薄く表示される場合は、ID とユーザーの閲覧権限を確認してください。
+
+| 項目 | ID の例 | 表示と操作 |
+| --- | --- | --- |
+| 室温、湿度、CO₂濃度 | `sensor.room_temperature`、`sensor.room_humidity`、`sensor.room_co2` | センサーの値と単位を表示します。 |
+| 照明 | `light.room` | 左の電球ボタンで電源を切り替えます。 |
+| モニターライト | `light.monitor` | 右のモニターボタンで電源を切り替えます。 |
+
+2つの照明ボタンには、電球、モニター、デスクライト、天井照明、コンセント、電源から個別にアイコンを選べます。アイコンを変更しても操作する機器は変わりません。
+
+センサーの単位は自動、非表示、換算先の単位、6文字以内の独自表記から選べます。室温は °C、°F、K、湿度は %、‰、CO₂濃度は ppm、ppb、% に対応します。元の単位を取得できない場合は順に °C、%、ppm として扱います。換算に対応していない元の単位はそのまま表示します。候補にない独自表記を入力すると数値は変えずに表記だけを変更します。
+
+点灯中はボタンに色が付き、消灯中は枠線とアイコンだけに色が付きます。操作に失敗するとボタンが赤くなります。照明の各欄には `switch` ドメインの ID も指定できます。
+
+保存した設定は Android Keystore の鍵で暗号化します。同じ接続先で登録する機器や表示だけを変更する場合はトークン欄を空にします。接続先を変更する場合は新たにトークンを入力します。設定を消去するとアプリが切断し、端末から設定を削除します。発行済みのトークンは必要に応じて Home Assistant 側で失効させてください。
+
+機器の候補は設定時に [REST API](https://developers.home-assistant.io/docs/api/rest/) の `GET /api/states` から取得します。接続先やトークンを変更したときと設定画面を閉じたときに一覧を破棄します。
+
+[WebSocket API](https://developers.home-assistant.io/docs/api/websocket/) の `subscribe_entities` で指定した ID の初期状態と差分を受信し、操作には同じ接続の `call_service` を使います。会話中も同期を続けます。通信が途切れた場合は操作を無効にし、1秒から最大60秒の間隔で再接続します。以前の操作は再送しません。認証や購読を拒否された場合は設定を確認して保存し直してください。
 
 ## 音量・明るさ・音楽アプリの操作
 
@@ -79,7 +120,7 @@ Echo Muse を画面に表示した状態で依頼します。最初の利用時�
 
 「Muse は休止中です」と表示されたら、スマートフォンか PC で [muse.ai](https://muse.ai/) を開き、ペアリングに使ったアカウントでログインしてください。VM が復帰すると Echo Muse が自動で再接続します。
 
-再接続すると案内が消え、そのまま待受画面に戻ります。ガジェット単独で復帰できない現象は [Muse Gadget SDK の Issue #701](https://github.com/meta/muse-gadget-sdk/issues/701) でも報告されています。
+休止中に家電を操作するには、案内画面の左上にあるダッシュボードに戻るボタンを押します。アバターをタップすると復帰方法が再び表示されます。再接続すると案内が消え、音声待受が再開します。ガジェット単独で復帰できない現象は [Muse Gadget SDK の Issue #701](https://github.com/meta/muse-gadget-sdk/issues/701) でも報告されています。
 
 ## 電波法・運用上の注意
 
