@@ -49,6 +49,7 @@ import kotlinx.coroutines.withContext
 import jp.nuits.echomuse.BuildConfig
 import jp.nuits.echomuse.audio.AndroidMic24kCapture
 import jp.nuits.echomuse.audio.EarconPlayer
+import jp.nuits.echomuse.home.HomeAssistant
 import jp.nuits.echomuse.ui.MainActivity
 import jp.nuits.muse.audio.AndroidPcm24kTrack
 import jp.nuits.muse.audio.AndroidSoundPlayer
@@ -2368,6 +2369,7 @@ class EchoMuseService : Service() {
         super.onCreate()
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, buildNotification())
+        HomeAssistant.start(this)
         EchoMuseRuntime.initialize(this)
     }
 
@@ -2378,6 +2380,7 @@ class EchoMuseService : Service() {
     }
 
     override fun onDestroy() {
+        HomeAssistant.stop()
         EchoMuseRuntime.closeSoundPlayer()
         super.onDestroy()
     }
