@@ -266,6 +266,7 @@ class MainActivity : Activity() {
     private lateinit var micState: TextView
     private lateinit var talk: TextView
     private lateinit var walk: StandbyMotion
+    private var homeDialog: AlertDialog? = null
     private lateinit var clockTextView: TextView
     private lateinit var dateTextView: TextView
     private lateinit var pinnedNoticeView: TextView
@@ -478,6 +479,7 @@ class MainActivity : Activity() {
         callLiveSurface?.release()
         callLiveSurface = null
         clockJob?.cancel()
+        homeDialog?.dismiss()
         uiScope.cancel()
         super.onDestroy()
     }
@@ -800,12 +802,25 @@ class MainActivity : Activity() {
         place(actions, 40, 380, 880, 60)
     }
 
+    private fun showHomeSettings() {
+        if (homeDialog != null) return
+        // Keep the caller underneath until dismissal, including the first frame of the dialog.
+        homeDialog = homeSettings {
+            homeDialog = null
+        }.also { it.show() }
+    }
+
     private fun buildSettingsOverlay() = FrameLayout(this).apply {
         val overlay = this
         setBackgroundColor(settingsBackground)
         visibility = View.GONE
         isClickable = true
         place(settingsTitle("設定"), 40, settingsTop, 62, 54)
+        place(label("Home Assistant  ›", 20, true).apply {
+            setTextColor(mint)
+            background = roundedBg(0x12FFFFFF, 24f)
+            setOnClickListener { showHomeSettings() }
+        }, 600, settingsTop, 237, 48)
         place(roundButton(R.drawable.ic_close, "閉じる") { overlay.visibility = View.GONE }, 866, settingsTop, 54, 54)
         fun row(title: String, y: Int): LinearLayout {
             val line = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
@@ -940,6 +955,7 @@ class MainActivity : Activity() {
             lastRenderedStage = stage
             window.applyImmersiveFullscreen()
             if (stage == ScreenStage.CALL) {
+                homeDialog?.dismiss()
                 // Always dismiss settings overlay when a call starts so the Hang-up button is never covered.
                 settingsOverlay.visibility = View.GONE
                 userScrolledUp = false
