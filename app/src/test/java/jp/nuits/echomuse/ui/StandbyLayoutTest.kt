@@ -3,6 +3,7 @@ package jp.nuits.echomuse.ui
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Insets
 import android.graphics.SurfaceTexture
 import android.media.MediaPlayer
@@ -17,6 +18,7 @@ import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.ImageView
 import android.widget.ScrollView
+import android.widget.Spinner
 import android.widget.TextView
 import jp.nuits.echomuse.R
 import jp.nuits.echomuse.service.CallPhase
@@ -34,6 +36,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowAlertDialog
 import org.robolectric.shadows.ShadowMediaPlayer
 import org.robolectric.shadows.util.DataSource
@@ -75,14 +78,66 @@ class StandbyLayoutTest {
         return found.single { it.isClickable }
     }
 
-    @Test fun wallpaperPickerUsesTheDocumentProviderAndYieldsToCalls() {
+    private fun openWallpapers(): AlertDialog {
         render(paired)
         ReflectionHelpers.callInstanceMethod<Unit>(activity, "openSettings")
         val settings = view("settingsOverlay") as ViewGroup
         val button = (0 until settings.childCount).map { settings.getChildAt(it) }
             .filterIsInstance<TextView>().single { it.text.startsWith("壁紙") }
         button.performClick()
-        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        return ShadowAlertDialog.getLatestAlertDialog()
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun intervalAndThumbnailRemovalAreDraftsUntilSaved() {
+        val store = WallpaperStore.shared(activity.filesDir)
+        val photos = List(2) { store.stage(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888)) }
+        store.commit(store.snapshot(), photos, 60)
+        val dialog = openWallpapers()
+        try {
+            val decor = dialog.window!!.decorView
+            fun layout() {
+                shadowOf(Looper.getMainLooper()).idle()
+                decor.measure(View.MeasureSpec.makeMeasureSpec(960, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(480, View.MeasureSpec.EXACTLY))
+                decor.layout(0, 0, 960, 480)
+            }
+            layout()
+            val matches = arrayListOf<View>()
+            decor.findViewsWithText(matches, "壁紙の切り替え間隔", View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
+            val picker = matches.single() as Spinner
+            assertEquals(wallpaperIntervals.size, picker.count)
+            assertEquals("1時間", picker.selectedItem)
+            assertFalse(dialog.action("保存").isEnabled)
+            picker.setSelection(wallpaperIntervals.indexOf(15))
+            layout()
+            assertTrue(dialog.action("保存").isEnabled)
+            val second = dialog.action("壁紙の2枚目")
+            second.performClick()
+            val remove = dialog.action("壁紙の2枚目を外す")
+            val thumbLocation = IntArray(2)
+            val removeLocation = IntArray(2)
+            second.getLocationInWindow(thumbLocation)
+            remove.getLocationInWindow(removeLocation)
+            assertTrue(removeLocation[0] in thumbLocation[0] until thumbLocation[0] + second.width)
+            assertTrue(removeLocation[1] + remove.height / 2 in thumbLocation[1] until thumbLocation[1] + second.height)
+            remove.performClick()
+            assertEquals(View.GONE, second.visibility)
+            assertFalse(picker.isEnabled)
+            dialog.cancel()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(photos, store.snapshot().files)
+            assertEquals(60, store.snapshot().minutes)
+        } finally {
+            dialog.dismiss()
+            store.save(null)
+        }
+    }
+
+    @Test fun wallpaperPickerUsesTheDocumentProviderAndYieldsToCalls() {
+        val dialog = openWallpapers()
+        val settings = view("settingsOverlay")
         assertTrue(dialog.isShowing)
         assertFalse(dialog.action("保存").isEnabled)
         assertFalse(dialog.action("標準に戻す").isEnabled)
@@ -90,6 +145,7 @@ class StandbyLayoutTest {
         val request = shadowOf(activity).nextStartedActivityForResult
         assertEquals(WallpaperSettings.PICK_IMAGE, request.requestCode)
         assertEquals(Intent.ACTION_OPEN_DOCUMENT, request.intent.action)
+        assertTrue(request.intent.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false))
         assertEquals("image/*", request.intent.type)
         assertTrue(request.intent.hasCategory(Intent.CATEGORY_OPENABLE))
         render(paired.copy(callPhase = CallPhase.LISTENING))

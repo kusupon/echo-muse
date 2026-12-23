@@ -452,8 +452,10 @@ class MainActivity : Activity() {
     }
 
     private fun updateStandbyActivity(focused: Boolean = hasWindowFocus()) {
-        val active = resumed && focused && standbyContainer.isShown &&
+        val visible = resumed && focused &&
             settingsOverlay.visibility != View.VISIBLE && homeDialog == null
+        wallpaperSettings.setVisible(visible && (standbyContainer.isShown || suspendedPanel.isShown))
+        val active = visible && standbyContainer.isShown
         motion.setActive(active)
         val assets = standbyClipAssets
         if (active && assets != null && avatarJob?.isActive != true) {
@@ -542,7 +544,7 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == WallpaperSettings.PICK_IMAGE && resultCode == RESULT_OK) {
-            data?.data?.let { wallpaperSettings.preview(it) }
+            data?.let { wallpaperSettings.preview(it) }
         }
     }
 
@@ -748,6 +750,7 @@ class MainActivity : Activity() {
 
     private fun stopDashboard() {
         motion.setActive(false)
+        wallpaperSettings.setVisible(false)
         dashboardJob?.cancel()
         dashboardJob = null
     }
@@ -1092,6 +1095,7 @@ class MainActivity : Activity() {
         updateAvatar(st.avatarAssets.takeIf { stage != ScreenStage.SETUP && it.ownerKey == st.pairedOwnerKey })
         if (stage != ScreenStage.STANDBY || suspended) {
             stopDashboard()
+            if (suspended) updateStandbyActivity()
             standbyClipAssets = null
             standbyAvatarVideo.visibility = View.GONE
         }

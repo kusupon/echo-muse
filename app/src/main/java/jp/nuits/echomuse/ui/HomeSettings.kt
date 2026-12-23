@@ -54,7 +54,7 @@ internal fun EditText.styleInput() {
 
 // Match the settings overlay's 40 px margins and 54 px title / close button.
 internal fun Activity.settingsDialog(
-    title: String, content: View, message: TextView? = null, vararg actions: TextView,
+    title: String, content: View, message: View? = null, vararg actions: TextView,
 ): AlertDialog {
     val header = LinearLayout(this).apply {
         gravity = Gravity.TOP
