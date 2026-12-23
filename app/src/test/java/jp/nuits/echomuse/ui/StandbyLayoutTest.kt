@@ -2,6 +2,7 @@ package jp.nuits.echomuse.ui
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
 import android.graphics.Insets
 import android.graphics.SurfaceTexture
 import android.media.MediaPlayer
@@ -33,6 +34,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowAlertDialog
 import org.robolectric.shadows.ShadowMediaPlayer
 import org.robolectric.shadows.util.DataSource
 import org.robolectric.util.ReflectionHelpers
@@ -71,6 +73,30 @@ class StandbyLayoutTest {
         val found = arrayListOf<View>()
         window!!.decorView.findViewsWithText(found, name, View.FIND_VIEWS_WITH_TEXT or View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
         return found.single { it.isClickable }
+    }
+
+    @Test fun wallpaperPickerUsesTheDocumentProviderAndYieldsToCalls() {
+        render(paired)
+        ReflectionHelpers.callInstanceMethod<Unit>(activity, "openSettings")
+        val settings = view("settingsOverlay") as ViewGroup
+        val button = (0 until settings.childCount).map { settings.getChildAt(it) }
+            .filterIsInstance<TextView>().single { it.text.startsWith("壁紙") }
+        button.performClick()
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        assertTrue(dialog.isShowing)
+        assertFalse(dialog.action("保存").isEnabled)
+        assertFalse(dialog.action("標準に戻す").isEnabled)
+        dialog.action("写真を選ぶ").performClick()
+        val request = shadowOf(activity).nextStartedActivityForResult
+        assertEquals(WallpaperSettings.PICK_IMAGE, request.requestCode)
+        assertEquals(Intent.ACTION_OPEN_DOCUMENT, request.intent.action)
+        assertEquals("image/*", request.intent.type)
+        assertTrue(request.intent.hasCategory(Intent.CATEGORY_OPENABLE))
+        render(paired.copy(callPhase = CallPhase.LISTENING))
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(dialog.isShowing)
+        assertEquals(View.GONE, settings.visibility)
+        assertEquals(View.VISIBLE, view("callContainer").visibility)
     }
 
     @Test fun homeSettingsKeepTheCallingScreenUntilDismissalUnlessACallStarts() {

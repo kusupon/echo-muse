@@ -269,6 +269,9 @@ class MainActivity : Activity() {
     private lateinit var talk: ImageView
     private lateinit var homePanel: HomePanel
     private lateinit var motion: StandbyMotion
+    private lateinit var dashboardImage: ImageView
+    private lateinit var suspendedImage: ImageView
+    private lateinit var wallpaperSettings: WallpaperSettings
     private var homeDialog: AlertDialog? = null
     private lateinit var clockTextView: TextView
     private lateinit var dateTextView: TextView
@@ -342,6 +345,7 @@ class MainActivity : Activity() {
         EchoMuseService.start(this)
 
         buildLayout()
+        wallpaperSettings.restore()
         window.applyImmersiveFullscreen()
         window.decorView.post { window.applyImmersiveFullscreen() }
         requestRuntimePermissionsIfNeeded()
@@ -506,6 +510,7 @@ class MainActivity : Activity() {
         callLiveSurface?.release()
         callLiveSurface = null
         homeDialog?.dismiss()
+        wallpaperSettings.dismiss()
         uiScope.cancel()
         super.onDestroy()
     }
@@ -533,6 +538,14 @@ class MainActivity : Activity() {
         EchoMuseRuntime.refreshPermissions()
     }
 
+    @Deprecated("Activity result callback for the platform document picker")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == WallpaperSettings.PICK_IMAGE && resultCode == RESULT_OK) {
+            data?.data?.let { wallpaperSettings.preview(it) }
+        }
+    }
+
     private fun buildLayout() {
         rootFrame = FrameLayout(this).apply {
             setBackgroundColor(0xFF11172E.toInt())
@@ -542,6 +555,7 @@ class MainActivity : Activity() {
         callContainer = buildCallLayout()
         setupContainer = buildSetupLayout()
         suspendedPanel = buildSuspendedLayout()
+        wallpaperSettings = WallpaperSettings(this, uiScope, dashboardImage, suspendedImage)
         settingsOverlay = buildSettingsOverlay()
 
         perimeterView = PerimeterFrameView(this)
@@ -605,10 +619,11 @@ class MainActivity : Activity() {
 
     private fun buildSuspendedLayout() = FrameLayout(this).apply {
         visibility = View.GONE
-        addView(ImageView(context).apply {
+        suspendedImage = ImageView(context).apply {
             setImageResource(R.drawable.lake)
             scaleType = ImageView.ScaleType.CENTER_CROP
-        }, MATCH_PARENT, MATCH_PARENT)
+        }
+        addView(suspendedImage, MATCH_PARENT, MATCH_PARENT)
         addView(View(context).apply { setBackgroundColor(0xB509152D.toInt()) }, MATCH_PARENT, MATCH_PARENT)
         place(label("ダッシュボードに戻る", 20, true).apply {
             setTextColor(mint)
@@ -626,11 +641,11 @@ class MainActivity : Activity() {
     }
 
     private fun buildStandbyLayout() = FrameLayout(this).apply {
-        val lake = ImageView(context).apply {
+        dashboardImage = ImageView(context).apply {
             setImageResource(R.drawable.lake)
-            scaleType = ImageView.ScaleType.FIT_XY
+            scaleType = ImageView.ScaleType.CENTER_CROP
         }
-        place(lake, -67, -34, 1094, 548)
+        place(dashboardImage, -67, -34, WallpaperStore.WIDTH, WallpaperStore.HEIGHT)
         val shade = View(context).apply {
             background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
                 intArrayOf(0x000A1536, 0x9E0A1536.toInt(), 0xBB0B1639.toInt()))
@@ -638,7 +653,7 @@ class MainActivity : Activity() {
         place(shade, 240, 0, 720, 480)
         homePanel = HomePanel(context, ::showHomeSettings)
         place(homePanel, 0, 0, 960, 480)
-        motion = StandbyMotion(homePanel, lake, shade) { EchoMuseRuntime.state.value.nightDimEnabled }
+        motion = StandbyMotion(homePanel, dashboardImage, shade) { EchoMuseRuntime.state.value.nightDimEnabled }
         val clock = homePanel.clockColumn
         val avatar = homePanel.avatarColumn
         clockTextView = label("", 134).apply {
@@ -887,6 +902,11 @@ class MainActivity : Activity() {
         visibility = View.GONE
         isClickable = true
         place(settingsTitle("設定"), 40, settingsTop, 62, 54)
+        place(label("壁紙  ›", 20, true).apply {
+            setTextColor(mint)
+            background = roundedBg(0x12FFFFFF, 24f)
+            setOnClickListener { wallpaperSettings.show() }
+        }, 364, settingsTop, 134, 48)
         settingsNightButton = buildNightButton()
         place(settingsNightButton, 522, settingsTop, 54, 54)
         place(label("Home Assistant  ›", 20, true).apply {
@@ -1030,6 +1050,7 @@ class MainActivity : Activity() {
             window.applyImmersiveFullscreen()
             if (stage == ScreenStage.CALL) {
                 homeDialog?.dismiss()
+                wallpaperSettings.dismiss()
                 // Always dismiss settings overlay when a call starts so the Hang-up button is never covered.
                 settingsOverlay.visibility = View.GONE
                 userScrolledUp = false
