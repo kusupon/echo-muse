@@ -1,0 +1,236 @@
+package jp.nuits.echomuse.ui
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.graphics.Insets
+import android.graphics.SurfaceTexture
+import android.media.MediaPlayer
+import android.os.Looper
+import android.provider.Settings
+import android.view.TextureView
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
+import android.widget.ImageView
+import android.widget.ScrollView
+import android.widget.TextView
+import jp.nuits.echomuse.R
+import jp.nuits.echomuse.service.CallPhase
+import jp.nuits.echomuse.service.EchoMuseRuntime
+import jp.nuits.echomuse.service.EchoMuseUiState
+import jp.nuits.echomuse.service.ErrorSeverity
+import jp.nuits.muse.protocol.AvatarAssets
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowMediaPlayer
+import org.robolectric.shadows.util.DataSource
+import org.robolectric.util.ReflectionHelpers
+import org.robolectric.util.ReflectionHelpers.ClassParameter
+import java.io.File
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [30], qualifiers = "ja-rJP-w960dp-h480dp-land-mdpi")
+class StandbyLayoutTest {
+    private lateinit var activity: MainActivity
+    private lateinit var state: MutableStateFlow<EchoMuseUiState>
+    private lateinit var initial: EchoMuseUiState
+    private val paired = EchoMuseUiState(hasSdkToken = true, isPaired = true, pairedOwnerKey = "owner", linkConnected = true)
+
+    @Before fun setup() {
+        // Build just the UI. Do not start the real service, microphone or pairing loops.
+        activity = Robolectric.buildActivity(MainActivity::class.java).get()
+        state = ReflectionHelpers.getField(EchoMuseRuntime, "_state")
+        initial = state.value
+        ReflectionHelpers.callInstanceMethod<Unit>(activity, "buildLayout")
+    }
+
+    @After fun restoreState() {
+        state.value = initial
+    }
+
+    private fun render(next: EchoMuseUiState) {
+        state.value = next
+        ReflectionHelpers.callInstanceMethod<Unit>(activity, "renderState",
+            ClassParameter.from(EchoMuseUiState::class.java, next))
+    }
+
+    private fun view(name: String): View = ReflectionHelpers.getField(activity, name)
+
+    private fun AlertDialog.action(name: String): View {
+        val found = arrayListOf<View>()
+        window!!.decorView.findViewsWithText(found, name, View.FIND_VIEWS_WITH_TEXT or View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
+        return found.single { it.isClickable }
+    }
+
+    @Test fun homeSettingsKeepTheCallingScreenUntilDismissalUnlessACallStarts() {
+        render(paired)
+        val settings = view("settingsOverlay")
+        fun openHome(): AlertDialog {
+            ReflectionHelpers.callInstanceMethod<Unit>(activity, "showHomeSettings")
+            return ReflectionHelpers.getField(activity, "homeDialog")
+        }
+        fun idle() = shadowOf(Looper.getMainLooper()).idle()
+
+        ReflectionHelpers.callInstanceMethod<Unit>(activity, "openSettings")
+        val dialog = openHome()
+        assertEquals(View.VISIBLE, settings.visibility)
+        idle()
+        assertEquals(View.VISIBLE, settings.visibility)
+        assertEquals(0, dialog.window!!.attributes.windowAnimations)
+        dialog.action("閉じる").performClick()
+        idle()
+        assertFalse(dialog.isShowing)
+        assertEquals(View.VISIBLE, settings.visibility)
+
+        ReflectionHelpers.callInstanceMethod<Unit>(activity, "closeSettings")
+        openHome().cancel()
+        idle()
+        assertEquals(View.GONE, settings.visibility)
+
+        ReflectionHelpers.callInstanceMethod<Unit>(activity, "openSettings")
+        val interrupted = openHome()
+        render(paired.copy(callPhase = CallPhase.LISTENING))
+        idle()
+        assertFalse(interrupted.isShowing)
+        assertEquals(View.GONE, settings.visibility)
+        assertEquals(View.VISIBLE, view("callContainer").visibility)
+    }
+
+    @Test fun homeSettingsFillDisplayAndRestoreAllRowsAfterKeyboardCloses() {
+        val dialog = activity.homeSettings {}
+        val window = requireNotNull(dialog.window)
+        // The initial request must already be pending when the dialog is shown.
+        assertEquals(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE,
+            window.insetsController?.systemBarsBehavior)
+        dialog.show()
+        try {
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(window.isFloating)
+            assertEquals(ViewGroup.LayoutParams.MATCH_PARENT, window.attributes.width)
+            assertEquals(ViewGroup.LayoutParams.MATCH_PARENT, window.attributes.height)
+            assertTrue(window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+            val decor = window.decorView
+            val matches = arrayListOf<View>()
+            decor.findViewsWithText(matches, "モニターライトのアイコンを変更", View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
+            val form = matches.single().parent.parent as ViewGroup
+            val scroll = form.parent as ScrollView
+            val content = window.requireViewById<View>(android.R.id.content)
+            val save = dialog.action("保存")
+            fun layout(keyboardHeight: Int) {
+                content.dispatchApplyWindowInsets(WindowInsets.Builder()
+                    .setInsets(WindowInsets.Type.ime(), Insets.of(0, 0, 0, keyboardHeight)).build())
+                decor.measure(View.MeasureSpec.makeMeasureSpec(960, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(480, View.MeasureSpec.EXACTLY))
+                decor.layout(0, 0, 960, 480)
+                val position = IntArray(2)
+                save.getLocationInWindow(position)
+                assertTrue(position[1] + save.height <= 480 - keyboardHeight)
+            }
+            layout(0)
+            assertEquals(7, form.childCount)
+            assertTrue(form.height in 1..scroll.height)
+            layout(279)
+            assertTrue(scroll.height in 1 until form.height)
+            layout(0)
+            assertTrue(form.height <= scroll.height)
+        } finally {
+            dialog.dismiss()
+        }
+    }
+
+    @Test fun lakeAndOwnerMatchedIdleClipReturnAfterCall() {
+        val media = AvatarAssets(ownerKey = "owner", idleClip = File(activity.cacheDir, "idle.mp4"))
+        val standby = paired.copy(avatarAssets = media)
+        render(standby)
+        val container = view("standbyContainer") as ViewGroup
+        val lake = container.getChildAt(0) as ImageView
+        assertEquals(R.drawable.lake, shadowOf(lake.drawable).createdFromResId)
+        assertEquals(55f, lake.translationX)
+        assertEquals(media, ReflectionHelpers.getField<AvatarAssets>(activity, "standbyClipAssets"))
+        render(standby.copy(callPhase = CallPhase.LISTENING))
+        assertEquals(View.GONE, container.visibility)
+        assertEquals(View.GONE, view("standbyAvatarVideo").visibility)
+        assertNull(ReflectionHelpers.getField<AvatarAssets?>(activity, "standbyClipAssets"))
+        render(standby)
+        assertEquals(View.VISIBLE, container.visibility)
+        assertEquals(media, ReflectionHelpers.getField<AvatarAssets>(activity, "standbyClipAssets"))
+        render(standby.copy(pairedOwnerKey = "other"))
+        assertNull(ReflectionHelpers.getField<AvatarAssets?>(activity, "standbyClipAssets"))
+    }
+
+    @Test fun idleVideoLoopsSilentlyAndReleasesDecoderWhenSettingsOpen() {
+        val file = File(activity.cacheDir, "idle.mp4")
+        val media = AvatarAssets(ownerKey = "owner", idleClip = file)
+        ShadowMediaPlayer.addMediaInfo(DataSource.toDataSource(file.absolutePath),
+            ShadowMediaPlayer.MediaInfo(2_000, 0))
+        // Give the dashboard a visible window without starting the background service.
+        val host = Robolectric.buildActivity(Activity::class.java).setup()
+        val root = view("rootFrame")
+        (root.parent as ViewGroup).removeView(root)
+        host.get().setContentView(root)
+        val surface = SurfaceTexture(0)
+        val video = view("standbyAvatarVideo") as TextureView
+        video.setSurfaceTexture(surface)
+        ReflectionHelpers.setField(activity, "loadedAssets", media)
+        render(paired.copy(avatarAssets = media))
+        ReflectionHelpers.setField(activity, "resumed", true)
+        activity.onWindowFocusChanged(true)
+        shadowOf(Looper.getMainLooper()).idle()
+        val player = ReflectionHelpers.getField<MediaPlayer>(activity, "clipPlayer")
+        assertEquals(View.VISIBLE, video.visibility)
+        assertTrue(player.isLooping)
+        assertTrue(player.isPlaying)
+        assertEquals(0f, shadowOf(player).leftVolume)
+        assertEquals(0f, shadowOf(player).rightVolume)
+        view("clockTextView").performClick()
+        assertNull(ReflectionHelpers.getField<MediaPlayer?>(activity, "clipPlayer"))
+        assertEquals(View.GONE, video.visibility)
+        surface.release()
+        host.pause().stop().destroy()
+    }
+
+    @Test fun suspensionGuideCanBeDismissedAndReopenedUntilRecovery() {
+        val asleep = paired.copy(suspendedVmId = "vm", linkConnected = false)
+        render(asleep)
+        val guide = view("suspendedPanel") as ViewGroup
+        assertEquals(View.VISIBLE, guide.visibility)
+        val back = (0 until guide.childCount).map { guide.getChildAt(it) }
+            .filterIsInstance<TextView>().single { it.text == "ダッシュボードに戻る" }
+        assertTrue(back.performClick())
+        assertEquals(View.GONE, guide.visibility)
+        assertEquals(View.VISIBLE, view("standbyContainer").visibility)
+        assertFalse(view("talk").isEnabled)
+        assertTrue(view("standbyPortrait").performClick())
+        assertEquals(View.VISIBLE, guide.visibility)
+        render(paired)
+        assertEquals(View.GONE, guide.visibility)
+        assertTrue(view("talk").isEnabled)
+    }
+
+    @Test fun networkWarningSupportsWifiShortcutAndPreservesPinnedText() {
+        render(paired.copy(errorSeverity = ErrorSeverity.NETWORK_WARNING, pinnedNotice = "テスト通知"))
+        val portrait = view("standbyPortrait")
+        assertEquals("テスト通知", (view("pinnedNoticeView") as TextView).text.toString())
+        val corner = MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, 1f, 1f, 0)
+        assertFalse(portrait.dispatchTouchEvent(corner))
+        corner.recycle()
+        assertTrue(portrait.performLongClick())
+        assertEquals(Settings.ACTION_WIFI_SETTINGS, shadowOf(activity).nextStartedActivity.action)
+        render(paired.copy(hardwareMicMuted = true))
+        assertFalse(portrait.isLongClickable)
+        assertFalse(portrait.isEnabled)
+        assertFalse(view("talk").isEnabled)
+        assertTrue((view("pinnedNoticeView") as TextView).text.contains("本体上部"))
+    }
+}
