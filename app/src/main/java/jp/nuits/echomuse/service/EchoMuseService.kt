@@ -323,6 +323,9 @@ object EchoMuseRuntime {
     private val isCallActive: Boolean
         get() = activeCallGen != 0L
 
+    internal val inVoiceConversation: Boolean
+        get() = isCallActive || state.value.callPhase != CallPhase.IDLE
+
     private fun isCallGenActive(gen: Long): Boolean =
         gen != 0L && activeCallGen == gen
 
@@ -852,6 +855,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             activeCallOwnerKey = pairing.pairingId
         }
 
+        HomeAssistant.announcements.interrupt()
         closeSoundPlayer()
 
         // Discard pre-wake audio so the spoken "Hey Muse" wake phrase (and local wake chime)

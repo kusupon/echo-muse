@@ -66,6 +66,37 @@ adb -s 192.0.2.10:5555 push ~/Pictures/wallpaper.jpg /sdcard/Download/wallpaper.
 - 同じ接続先で機器や表示だけを変える場合は、トークン欄を空のまま保存できます
 - センサーの単位は自動・非表示のほか、単位換算（室温は °C・°F・K、湿度は %・‰、CO₂ は ppm・ppb・%）や6文字以内の独自表記を指定できます
 
+### Home Assistant の通知を自動で読み上げる
+
+スマートフォンに通知を送るときに、Home Assistant から Echo Muse にも本文を送れます。既存の通知をそのまま使う場合は、Home Assistant に新しいオートメーションを1件追加します。次の例では、端末の通知アクションが `notify.mobile_app_iphone`、日本語に対応する音声合成エンティティが `tts.example` であると仮定しています。両方を実際の環境に合わせて変更してください。クラウド型の音声合成を指定すると、通知本文がそのサービスに送信されます。
+
+```yaml
+alias: iPhoneへの通知をEcho Museに転送
+triggers:
+  - trigger: event
+    event_type: call_service
+    event_data:
+      domain: notify
+      service: mobile_app_iphone
+actions:
+  - event: echo_muse_announce
+    event_data:
+      engine_id: tts.example
+      message: >-
+        {% set msg = trigger.event.data.service_data.get('message') | default('', true) | string | trim %}
+        {{ msg[:300] if msg not in ['clear_notification', 'request_location_update', 'TTS', 'delete_alert', 'remove_channel'] and not msg.startswith('command_') else '' }}
+mode: parallel
+max: 4
+trace:
+  stored_traces: 0
+```
+
+- 送信時に転送するため、スマートフォンへの到着確認は不要です。特定の通知だけを読み上げる場合は、上のオートメーションを使わず、対象の通知アクションと並べて `echo_muse_announce` イベントを発行してください。
+- Echo Muse は既存の WebSocket で専用イベントを購読します。カスタムイベントを購読できるトークンが必要です。購読が拒否されても、センサーと照明の操作は継続します。
+- Home Assistant の [音声合成 API](https://www.home-assistant.io/integrations/tts/#post-apitts_get_url) に日本語を指定し、本体のメディア音量で再生します。本文は先頭300文字までで、アプリは本文と音声をファイルに保存しません。
+- Muse との会話を始めると、再生中の音声を停止し、待機中の通知も破棄します。接続中を含め、会話中に届いた通知は終了後も読み上げません。
+
+
 ---
 
 [Echo Muse](https://echo-muse.dev/) · [開発ノート・AI 用プロンプト](https://echo-muse.dev/notes) · [RSS](https://echo-muse.dev/rss.xml) · [更新情報（JSON・プロンプトなし）](https://echo-muse.dev/updates.json)

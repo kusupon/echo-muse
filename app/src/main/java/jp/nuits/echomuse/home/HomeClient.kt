@@ -21,6 +21,7 @@ import java.util.concurrent.TimeUnit
 internal class HomeClient(
     private val retryMs: Long = 1_000,
     private val commandTimeoutMs: Long = 10_000,
+    private val announcements: HomeAnnouncements? = null,
 ) {
     private val factory by lazy {
         OkHttpClient.Builder()
@@ -46,6 +47,7 @@ internal class HomeClient(
     }
 
     private fun disconnect() {
+        announcements?.interrupt()
         timer?.cancel()
         timer = null
         socket?.cancel()
@@ -75,6 +77,7 @@ internal class HomeClient(
         val listener = object : WebSocketListener() {
             private var authenticated = false
             private var sentCredentials = false
+            private var announcementId: Int? = null
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 synchronized(this@HomeClient) {
@@ -92,17 +95,34 @@ internal class HomeClient(
                                 authenticated = true
                                 send(JSONObject().put("id", 1).put("type", "subscribe_entities")
                                     .put("entity_ids", JSONArray(config.ids.values.distinct())))
+                                if (announcements != null) {
+                                    announcementId = ++sequence
+                                    send(JSONObject().put("id", announcementId).put("type", "subscribe_events")
+                                        .put("event_type", ANNOUNCE_EVENT))
+                                }
                             }
-                            "event" -> if (authenticated && id == 1) {
-                                mutable.value = mutable.value.merge(message.getJSONObject("event"))
-                                timer?.cancel()
-                                timer = null
-                                backoff = retryMs
+                            "event" -> if (authenticated) {
+                                when (id) {
+                                    1 -> {
+                                        mutable.value = mutable.value.merge(message.getJSONObject("event"))
+                                        timer?.cancel()
+                                        timer = null
+                                        backoff = retryMs
+                                    }
+                                    announcementId -> message.optJSONObject("event")?.let {
+                                        announcements?.receive(it, factory, config.endpoint, token)
+                                    }
+                                }
                             }
                             "result" -> {
                                 val ok = message.getBoolean("success")
-                                if (id == 1 && !ok) reject(Link.SUBSCRIPTION_ERROR)
-                                else complete(id, ok)
+                                when (id) {
+                                    1 -> if (!ok) reject(Link.SUBSCRIPTION_ERROR)
+                                    announcementId -> if (!ok) {
+                                        android.util.Log.w("EchoMuse", "Home Assistant rejected echo_muse_announce subscription")
+                                    }
+                                    else -> complete(id, ok)
+                                }
                             }
                         }
                     } catch (_: JSONException) {

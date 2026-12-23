@@ -4,6 +4,8 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
+import jp.nuits.echomuse.audio.playAnnouncement
+import jp.nuits.echomuse.service.EchoMuseRuntime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -23,7 +25,8 @@ import javax.crypto.spec.GCMParameterSpec
 
 // The service owns the connection. Activities observe only the non-secret snapshot.
 internal object HomeAssistant {
-    val client = HomeClient()
+    val announcements = HomeAnnouncements({ EchoMuseRuntime.inVoiceConversation }, ::playAnnouncement)
+    val client = HomeClient(announcements = announcements)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var loading: Job? = null
     private val lock = Mutex()

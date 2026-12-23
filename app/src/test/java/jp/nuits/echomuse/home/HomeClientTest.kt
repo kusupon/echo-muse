@@ -1,6 +1,7 @@
 package jp.nuits.echomuse.home
 
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.Response
@@ -18,7 +19,7 @@ import java.util.concurrent.TimeUnit
 
 class HomeClientTest {
     private val server = MockWebServer()
-    private val client = HomeClient(retryMs = 50, commandTimeoutMs = 1_000)
+    private var client = HomeClient(retryMs = 50, commandTimeoutMs = 1_000)
     private val messages = LinkedBlockingQueue<JSONObject>()
     private val sockets = LinkedBlockingQueue<WebSocket>()
     private val ids = mapOf(Slot.LIGHT to "light.desk")
@@ -60,6 +61,109 @@ class HomeClientTest {
         assertEquals("""["light.desk"]""", sub.getJSONArray("entity_ids").toString())
         socket.send("""{"type":"result","id":1,"success":true}""")
         return socket
+    }
+
+    private fun subscribeAnnouncements(): WebSocket {
+        val socket = subscribe()
+        val sub = message()
+        assertEquals("subscribe_events", sub.getString("type"))
+        assertEquals("echo_muse_announce", sub.getString("event_type"))
+        assertEquals(2, sub.getInt("id"))
+        return socket
+    }
+
+    @Test fun speechUsesOnlyConfiguredServerAndNeverCompetesWithCalls() {
+        val played = LinkedBlockingQueue<String>()
+        val stopped = LinkedBlockingQueue<Boolean>()
+        val busy = java.util.concurrent.atomic.AtomicBoolean()
+        val speaker = HomeAnnouncements(busy::get) { bytes ->
+            played.add(bytes.decodeToString())
+            try { awaitCancellation() } finally { stopped.add(true) }
+        }
+        client = HomeClient(announcements = speaker)
+        start()
+        val socket = subscribeAnnouncements()
+        server.takeRequest()
+        socket.send("""{"type":"result","id":2,"success":true}""")
+        val event = """{"type":"event","id":2,"event":{"event_type":"echo_muse_announce","data":{"message":"換気の時間です","engine_id":"tts.test"}}}"""
+        busy.set(true)
+        socket.send(event)
+        socket.send("""{"type":"event","id":1,"event":{"a":{"light.desk":{"s":"off"}}}}""")
+        val initial = awaitState { it.link == Link.ONLINE }
+        busy.set(false)
+        socket.send(event.replace("echo_muse_announce", "other"))
+        socket.send(event.replace("換気の時間です", " "))
+        socket.send(event.replace("engine_id", "unused"))
+        assertNull(server.takeRequest(200, TimeUnit.MILLISECONDS))
+
+        fun announce() {
+            server.enqueue(MockResponse().setBody("""{"path":"/api/tts_proxy/test-1","url":"https://other.invalid/audio"}"""))
+            server.enqueue(MockResponse().setBody("voice"))
+            socket.send(event)
+            val request = checkNotNull(server.takeRequest(3, TimeUnit.SECONDS))
+            assertEquals("POST", request.method)
+            assertEquals("/api/tts_get_url", request.path)
+            assertEquals("Bearer test-only", request.getHeader("Authorization"))
+            val json = JSONObject(request.body.readUtf8())
+            assertEquals("ja", json.getString("language"))
+            assertEquals("換気の時間です", json.getString("message"))
+            assertEquals("tts.test", json.getString("engine_id"))
+            assertFalse(json.getBoolean("cache"))
+            val audio = checkNotNull(server.takeRequest(3, TimeUnit.SECONDS))
+            assertEquals("/api/tts_proxy/test-1", audio.path)
+            assertNull(audio.getHeader("Authorization"))
+            assertEquals("voice", played.poll(3, TimeUnit.SECONDS))
+        }
+        announce()
+        socket.send(event)
+        socket.send("""{"type":"event","id":1,"event":{"c":{"light.desk":{"+":{"s":"on"}}}}}""")
+        awaitState { it.entities["light.desk"]?.on == true }
+        busy.set(true)
+        speaker.interrupt()
+        assertTrue(stopped.poll(3, TimeUnit.SECONDS) == true)
+        busy.set(false)
+        assertNull(server.takeRequest(200, TimeUnit.MILLISECONDS))
+        assertEquals(initial.config, client.state.value.config)
+        announce()
+        client.stop()
+        assertTrue(stopped.poll(3, TimeUnit.SECONDS) == true)
+    }
+
+    @Test fun speechRejectsUntrustedPathsAndRedirectsWithoutSendingCredentials() {
+        val played = LinkedBlockingQueue<ByteArray>()
+        client = HomeClient(announcements = HomeAnnouncements({ false }) { played.add(it) })
+        start()
+        val socket = subscribeAnnouncements()
+        server.takeRequest()
+        socket.send("""{"type":"result","id":2,"success":true}""")
+        val event = """{"type":"event","id":2,"event":{"event_type":"echo_muse_announce","data":{"message":"テスト","engine_id":"tts.test"}}}"""
+        for (response in listOf(
+            MockResponse().setBody("""{"path":"/api/tts_proxy/../../private"}"""),
+            MockResponse().setBody("""{"path":"https://other.invalid/api/tts_proxy/audio.mp3"}"""),
+            MockResponse().setResponseCode(307).addHeader("Location", server.url("/unexpected")),
+        )) {
+            server.enqueue(response)
+            socket.send(event)
+            assertEquals("/api/tts_get_url", server.takeRequest(3, TimeUnit.SECONDS)?.path)
+            assertNull(server.takeRequest(200, TimeUnit.MILLISECONDS))
+        }
+        assertTrue(played.isEmpty())
+    }
+
+    @Test fun refusedEventSubscriptionDoesNotBreakLightsOrReconnect() {
+        client = HomeClient(retryMs = 50, announcements = HomeAnnouncements({ false }) {})
+        start()
+        val socket = subscribeAnnouncements()
+        socket.send("""{"type":"result","id":2,"success":false}""")
+        socket.send("""{"type":"event","id":1,"event":{"a":{"light.desk":{"s":"off"}}}}""")
+        client.switchLight(Slot.LIGHT, awaitState { it.link == Link.ONLINE })
+        assertEquals(3, message().getInt("id"))
+        socket.send("""{"type":"result","id":3,"success":true}""")
+        assertTrue(awaitState { it.pending.isEmpty() }.failed.isEmpty())
+        assertEquals(1, server.requestCount)
+        enqueue()
+        socket.close(1000, "reconnect")
+        subscribeAnnouncements()
     }
 
     @Test fun appearanceChangesKeepSubscriptionAndLiveState() {
