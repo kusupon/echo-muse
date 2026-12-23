@@ -18,6 +18,7 @@ internal class StandbyMotion(
     private val handler = Handler(Looper.getMainLooper())
     private var active = false
     private var held = false
+    private var swapEnabled = true
     private var swapped = false
     private var drift = 0
     private val shifts = listOf(4f to -3f, -3f to 4f, 3f to 3f, -4f to -4f)
@@ -27,12 +28,34 @@ internal class StandbyMotion(
     private val walk = ValueAnimator.ofFloat(0f, 1f)
 
     init {
-        positionBackground(0f)
+        positionColumns(0f, 0f, 0f)
     }
 
-    private fun positionBackground(progress: Float) {
+    private fun positionColumns(progress: Float, lift: Float, hop: Float) {
         lake.translationX = 55f - 110f * progress
         shade.alpha = progress
+        val scale = 1f - .55f * lift
+        panel.clockColumn.move(panel.clockColumn.width * progress, -118f * lift, scale, -3f * hop)
+        panel.avatarColumn.move(-panel.avatarColumn.width * progress, 118f * lift + 6f * hop, scale, 3f * hop)
+        panel.positionStatus(progress)
+    }
+
+    private fun walkDeadline(now: Long) =
+        if (swapEnabled) now + Random.nextLong(300_000L, 600_001L) else Long.MAX_VALUE
+
+    fun setSwapEnabled(enabled: Boolean) {
+        if (swapEnabled == enabled) return
+        swapEnabled = enabled
+        if (!enabled) {
+            walk.cancel()
+            swapped = false
+            positionColumns(0f, 0f, 0f)
+        }
+        if (active) {
+            nextWalk = walkDeadline(SystemClock.uptimeMillis())
+            handler.removeCallbacks(this)
+            if (!held) schedule()
+        }
     }
 
     fun setActive(enabled: Boolean) {
@@ -41,7 +64,7 @@ internal class StandbyMotion(
         if (enabled) {
             val now = SystemClock.uptimeMillis()
             nextShift = now + 30_000L
-            nextWalk = now + Random.nextLong(300_000L, 600_001L)
+            nextWalk = walkDeadline(now)
             schedule()
         } else {
             handler.removeCallbacks(this)
@@ -87,7 +110,7 @@ internal class StandbyMotion(
             shift.start()
         }
         if (now >= nextWalk) {
-            nextWalk = now + Random.nextLong(300_000L, 600_001L)
+            nextWalk = walkDeadline(now)
             swapped = !swapped
             val dim = night()
             walk.duration = if (dim) 4_200L else 3_200L
@@ -95,13 +118,10 @@ internal class StandbyMotion(
             walk.addUpdateListener {
                 val t = it.animatedFraction
                 val x = if (swapped) t else 1f - t
-                positionBackground(x)
                 // Pass above and below one another, clear of the screen edges.
                 val lift = (minOf(t, 1f - t) * 4f).coerceAtMost(1f)
-                val scale = 1f - .55f * lift
                 val hop = if (dim) 0f else sin(t * PI * 6).toFloat() * lift
-                panel.clockColumn.move(480f * x, -118f * lift, scale, -3f * hop)
-                panel.avatarColumn.move(-480f * x, 118f * lift + 6f * hop, scale, 3f * hop)
+                positionColumns(x, lift, hop)
             }
             walk.start()
         }

@@ -11,6 +11,7 @@ data class DeviceSettings(
     val video: Boolean = false,
     val wakeWord: Boolean = true,
     val sensitivity: WakeSensitivity = WakeSensitivity.DEFAULT,
+    val layoutSwap: Boolean = true,
 ) {
     companion object {
         private fun preferences(context: Context) =
@@ -24,6 +25,7 @@ data class DeviceSettings(
                 video = prefs.getBoolean("video", false),
                 wakeWord = prefs.getBoolean("wake_word", true),
                 sensitivity = WakeSensitivity.entries.find { it.name == level } ?: WakeSensitivity.DEFAULT,
+                layoutSwap = prefs.getBoolean("layout_swap", true),
             )
         }
     }
@@ -34,11 +36,13 @@ data class DeviceSettings(
             .putBoolean("video", video)
             .putBoolean("wake_word", wakeWord)
             .putString("sensitivity", sensitivity.name)
+            .putBoolean("layout_swap", layoutSwap)
             .apply()
     }
 
     internal fun report(): JSONObject = JSONObject()
         .put("night_mode", nightMode)
+        .put("layout_swap", layoutSwap)
         .put("call_mode", if (video) "video" else "audio")
         .put("wake_word_enabled", wakeWord)
         .put("sensitivity", sensitivity.name.lowercase())
@@ -47,6 +51,7 @@ data class DeviceSettings(
         fun enabled() = args.opt("enabled") as? Boolean ?: invalidSetting("enabled must be boolean")
         return when (command) {
             "settings.set_night_mode" -> copy(nightMode = enabled())
+            "settings.set_layout_swap" -> copy(layoutSwap = enabled())
             "settings.set_wake_word" -> copy(wakeWord = enabled())
             "settings.set_call_mode" -> copy(video = when (args.opt("mode")) {
                 "video" -> true

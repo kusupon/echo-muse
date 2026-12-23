@@ -16,6 +16,7 @@ import jp.nuits.echomuse.home.HomeAssistant
 import jp.nuits.echomuse.home.HomeState
 import jp.nuits.echomuse.home.Link
 import jp.nuits.echomuse.home.Slot
+import kotlin.math.abs
 
 private val secondary = 0xFFB6C6DF.toInt()
 private val amber = 0xFFFFD48B.toInt()
@@ -40,10 +41,18 @@ internal class HomePanel(context: Context, openSettings: () -> Unit) : FrameLayo
 
     init {
         place(clockColumn, 0, 0, 480, 480)
-        place(avatarColumn, 480, 0, 480, 480)
+        // The portrait and both switches share a local center at x = 231.
+        place(avatarColumn, 480, 0, 462, 480)
         sensors.forEachIndexed { i, sensor -> clockColumn.place(sensor, 15 + 150 * i, 236, 150, 78) }
         lights.forEachIndexed { i, light -> avatarColumn.place(light, 13 + 236 * i, 346, 200, 88) }
         avatarColumn.place(status, 402, 18, 56, 56)
+    }
+
+    fun positionStatus(progress: Float) {
+        // Change corners while invisible so the dot never travels across the portrait.
+        status.alpha = (abs(progress - 0.5f) * 4f).coerceAtMost(1f)
+        status.translationX = if (progress < 0.5f) 0f
+            else (avatarColumn.width - status.right - status.left).toFloat()
     }
 
     fun render(state: HomeState) {

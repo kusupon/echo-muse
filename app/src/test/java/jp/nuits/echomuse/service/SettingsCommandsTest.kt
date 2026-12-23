@@ -51,23 +51,26 @@ class SettingsCommandsTest {
 
     @Test fun commandsSetAbsoluteValuesAndRestoreAllPreferencesAfterReload() {
         assertEquals(DeviceSettings(), DeviceSettings.load(context))
+        assertTrue(DeviceSettings.load(context).layoutSwap)
         repeat(2) {
             call("settings.set_night_mode", "enabled" to true)
+            call("settings.set_layout_swap", "enabled" to false)
             call("settings.set_call_mode", "mode" to "video")
             call("settings.set_wake_word", "enabled" to false)
             call("settings.set_sensitivity", "level" to "high")
         }
         settings = DeviceSettings.load(context)
-        assertEquals(DeviceSettings(true, true, false, WakeSensitivity.HIGH), settings)
+        assertEquals(DeviceSettings(true, true, false, WakeSensitivity.HIGH, layoutSwap = false), settings)
         val reply = call("settings.get")
         assertTrue(reply.getBoolean("night_mode"))
+        assertFalse(reply.getBoolean("layout_swap"))
         assertFalse(reply.getBoolean("wake_word_enabled"))
         assertEquals("high", reply.getString("sensitivity"))
         assertEquals("video", reply.getString("call_mode"))
         assertEquals("default", reply.getString("wallpaper"))
         assertEquals(0, reply.getInt("wallpaper_count"))
         assertEquals(30, reply.getInt("interval_minutes"))
-        assertEquals(7, reply.length())
+        assertEquals(8, reply.length())
         call("settings.set_sensitivity", "level" to "default")
         assertEquals(WakeSensitivity.DEFAULT, DeviceSettings.load(context).sensitivity)
     }
@@ -76,6 +79,7 @@ class SettingsCommandsTest {
         for ((name, params) in listOf(
             "settings.set_sensitivity" to ("level" to "max"),
             "settings.set_night_mode" to ("enabled" to "true"),
+            "settings.set_layout_swap" to ("enabled" to "false"),
             "settings.set_call_mode" to ("mode" to "auto"),
             "settings.set_wake_word" to ("enabled" to 1)
         )) assertEquals("invalid_params", assertThrows(CommandFailure::class.java) { call(name, params) }.code)

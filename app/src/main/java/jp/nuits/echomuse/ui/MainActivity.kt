@@ -324,6 +324,7 @@ class MainActivity : Activity() {
     private lateinit var tokenStatus: TextView
     private lateinit var pairStatus: TextView
     private lateinit var wakeSwitch: android.widget.Switch
+    private lateinit var layoutSwapSwitch: android.widget.Switch
     private lateinit var modeButtons: List<TextView>
     private lateinit var sensitivityButtons: Map<WakeSensitivity, TextView>
 
@@ -918,11 +919,14 @@ class MainActivity : Activity() {
             setOnClickListener { showHomeSettings() }
         }, 600, settingsTop, 237, 48)
         place(roundButton(R.drawable.ic_close, "閉じる", ::closeSettings), 866, settingsTop, 54, 54)
-        fun row(title: String, y: Int): LinearLayout {
+        val rowHeight = 63
+        var nextRow = 82
+        fun row(title: String): LinearLayout {
             val line = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
-            line.addView(label(title, 22).apply { gravity = Gravity.CENTER_VERTICAL }, LinearLayout.LayoutParams(0, 70, 1f))
-            place(line, 40, y, 880, 74)
-            if (y > 82) place(View(context).apply { setBackgroundColor(settingsRule) }, 40, y, 880, 1)
+            line.addView(label(title, 22).apply { gravity = Gravity.CENTER_VERTICAL }, LinearLayout.LayoutParams(0, rowHeight, 1f))
+            place(line, 40, nextRow, 880, rowHeight)
+            if (nextRow > 82) place(View(context).apply { setBackgroundColor(settingsRule) }, 40, nextRow, 880, 1)
+            nextRow += rowHeight
             return line
         }
         fun LinearLayout.option(name: String, action: () -> Unit): TextView {
@@ -933,33 +937,38 @@ class MainActivity : Activity() {
             addView(button, LinearLayout.LayoutParams(WRAP_CONTENT, 48).apply { marginStart = 14 })
             return button
         }
-        val modes = row("通話モード", 82)
+        val modes = row("通話モード")
         modeButtons = listOf("音声", "映像").mapIndexed { index, name ->
             modes.option(name) {
                 EchoMuseRuntime.setVideoCallMode(index == 1)
             }
         }
-        wakeSwitch = android.widget.Switch(context).apply {
-            contentDescription = "Hey Muse の音声待受"
-            thumbTintList = android.content.res.ColorStateList(
-                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(mint, Color.LTGRAY))
-            switchMinWidth = 70
-            setOnClickListener { EchoMuseRuntime.setWakeWordEnabled(isChecked) }
+        fun toggle(title: String, change: (Boolean) -> Unit): android.widget.Switch {
+            val line = row(title)
+            return android.widget.Switch(context).apply {
+                contentDescription = title
+                thumbTintList = android.content.res.ColorStateList(
+                    arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(mint, Color.LTGRAY))
+                switchMinWidth = 70
+                setOnClickListener { change(isChecked) }
+                line.addView(this, 80, 60)
+            }
         }
-        row("「Hey Muse」で呼び出す", 156).addView(wakeSwitch, 80, 60)
-        val sensitivity = row("Hey Muse の感度", 230)
+        wakeSwitch = toggle("「Hey Muse」で呼び出す", EchoMuseRuntime::setWakeWordEnabled)
+        val sensitivity = row("Hey Muse の感度")
         sensitivityButtons = mapOf(WakeSensitivity.LOW to "低", WakeSensitivity.DEFAULT to "標準",
             WakeSensitivity.HIGH to "高").mapValues { (level, name) ->
             sensitivity.option(name) { EchoMuseRuntime.setWakeSensitivity(level) }
         }
-        val pairing = row("Bluetooth ペアリング", 304)
+        layoutSwapSwitch = toggle("時計とアバターの自動入れ替え", EchoMuseRuntime::setLayoutSwap)
+        val pairing = row("Bluetooth ペアリング")
         pairStatus = label("", 17).apply { setTextColor(settingsSecondary) }
         pairing.addView(pairStatus)
         pairing.option("再ペアリング") {
             closeSettings()
             EchoMuseRuntime.openSetupStep(2)
         }
-        val token = row("SDKトークン", 378)
+        val token = row("SDKトークン")
         tokenStatus = label("", 17).apply { setTextColor(settingsSecondary) }
         token.addView(tokenStatus)
         token.option("変更") {
@@ -1047,6 +1056,7 @@ class MainActivity : Activity() {
     private var lastRenderedStage: ScreenStage? = null
 
     private fun renderState(st: EchoMuseUiState) {
+        motion.setSwapEnabled(st.settings.layoutSwap)
         val stage = st.effectiveStage
         if (stage != lastRenderedStage) {
             lastRenderedStage = stage
@@ -1301,6 +1311,7 @@ class MainActivity : Activity() {
     private fun renderSettings(st: EchoMuseUiState) {
         settingsNightButton.updateNightButton(st.nightDimEnabled)
         wakeSwitch.isChecked = st.wakeWordEnabled
+        layoutSwapSwitch.isChecked = st.settings.layoutSwap
         sensitivityButtons.forEach { (level, button) -> button.selectOption(level == st.wakeSensitivity) }
         modeButtons.forEachIndexed { i, button -> button.selectOption((i == 1) == st.videoCallEnabled) }
         tokenStatus.text = if (st.hasSdkToken) "登録済み" else "未登録"

@@ -535,6 +535,10 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         changeSettings { it.copy(nightMode = !it.nightMode) }
     }
 
+    fun setLayoutSwap(enabled: Boolean) {
+        changeSettings { it.copy(layoutSwap = enabled) }
+    }
+
     fun startBlePairing(timeoutSec: Int = 600) {
         val ctx = appContext ?: return
         val st = store ?: return

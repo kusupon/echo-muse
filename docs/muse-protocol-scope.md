@@ -18,6 +18,7 @@ Echo Show の制御接続で次のコマンドを登録します。設定値を�
 |---|---|
 | `settings.get` | 音量とシステムの画面輝度を取得できる場合は百分率で返し、夜間モード、次の通話モード、ウェイクワードの設定、壁紙の種類も返します |
 | `settings.set_night_mode` | `enabled` に真偽値を指定します。通話中は減光しません |
+| `settings.set_layout_swap` | `enabled` が `true` なら待機中に時計とアバターを自動で入れ替え、`false` なら時計を左に固定します。初期値は `true` です。`settings.get` の `layout_swap` で確認できます |
 | `settings.set_call_mode` | `mode` に `audio` または `video` を指定します。進行中の通話には影響しません |
 | `settings.set_wake_word` | `enabled` に真偽値を指定します。マイクボタンは引き続き使えます |
 | `settings.set_sensitivity` | `level` に `low`、`default`、`high` のいずれかを指定します |

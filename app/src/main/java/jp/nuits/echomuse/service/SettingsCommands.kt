@@ -42,8 +42,9 @@ internal class SettingsCommands(
         val interval = "interval_minutes" to Parameter(JsonType.INTEGER, "Minutes: ${wallpaperIntervals.joinToString()}.")
         val slot = "slot" to text("temperature, humidity, co2, light or monitor_light.")
         return listOf(
-            command("settings.get", "Read media volume, screen brightness, night mode, next call mode, Hey Muse settings and wallpaper type."),
+            command("settings.get", "Read media volume, screen brightness, night mode, layout swapping, next call mode, Hey Muse settings and wallpaper type."),
             command("settings.set_night_mode", "Dim the screen outside calls.", enabled),
+            command("settings.set_layout_swap", "Automatically swap the standby clock and avatar every 5-10 minutes. Off keeps the clock on the left. Small pixel shifts remain active.", enabled),
             command("settings.set_call_mode", "Select the mode for the next call.",
                 "mode" to text("audio or video.")),
             command("settings.set_wake_word", "Enable or disable hands-free Hey Muse. Tap to talk still works.", enabled),
@@ -72,7 +73,7 @@ internal class SettingsCommands(
         return when (name) {
             "settings.get" -> report().withWallpaper(wallpaper().snapshot())
             "settings.set_night_mode", "settings.set_call_mode", "settings.set_wake_word",
-            "settings.set_sensitivity" -> edit { it.change(name, args) }.report()
+            "settings.set_sensitivity", "settings.set_layout_swap" -> edit { it.change(name, args) }.report()
             "wallpaper.set", "wallpaper.reset", "wallpaper.set_slideshow", "wallpaper.set_interval" ->
                 wallpaperLock.withLock { withContext(Dispatchers.IO) { updateWallpaper(name, args) } }
             "dashboard.get" -> dashboardReport(HomeAssistant.client.state.value.config)

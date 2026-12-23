@@ -95,6 +95,19 @@ class StandbyLayoutTest {
         assertEquals("映像通話", (view("callMode") as TextView).text)
     }
 
+    @Test fun layoutSwapSwitchChangesOnlySwappingAndReflectsRemoteChanges() {
+        render(paired)
+        ReflectionHelpers.callInstanceMethod<Unit>(activity, "openSettings")
+        val toggle = view("layoutSwapSwitch") as android.widget.Switch
+        assertTrue(toggle.isChecked)
+        toggle.performClick()
+        assertEquals(paired.settings.copy(layoutSwap = false), state.value.settings)
+        render(state.value)
+        assertFalse(toggle.isChecked)
+        render(paired)
+        assertTrue(toggle.isChecked)
+    }
+
     private fun openWallpapers(): AlertDialog {
         render(paired)
         ReflectionHelpers.callInstanceMethod<Unit>(activity, "openSettings")
