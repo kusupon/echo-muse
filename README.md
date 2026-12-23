@@ -24,6 +24,10 @@
 ### Home Assistant の設定方法
 <img width="960" height="480" alt="image" src="https://github.com/user-attachments/assets/7c1f857a-36bf-4e09-afd1-2e0785a3402c" />
 
+![Home Assistant の設定例。室温・湿度・CO₂濃度と、照明・モニターライトのエンティティを選択した画面](docs/images/home-assistant-settings.png)
+
+画像の接続先とエンティティ ID は設定例です。
+
 1. アバター右上の色付きの点、または設定画面右上の「Home Assistant」から設定を開きます
 2. 接続先 URL（HTTPS / WSS のみ対応。例：`https://ha.example.org`、`wss://ha.example.org/api/websocket`）と長期アクセストークンを入力します
 3. 室温・湿度・CO₂・照明2つの各欄で、一覧から機器を検索して選ぶか、エンティティ ID を直接入力します（1件以上必須です。使わない欄は空欄のままで問題ありません）
