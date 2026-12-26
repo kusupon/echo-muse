@@ -25,7 +25,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -45,6 +44,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import jp.nuits.echomuse.BuildConfig
 import jp.nuits.echomuse.audio.AndroidMic24kCapture
 import jp.nuits.echomuse.audio.EarconPlayer
@@ -196,6 +196,7 @@ object EchoMuseRuntime {
     private val nextControlSessionSeq = AtomicLong(0L)
     private data class OwnedControlSession(
         val ownerKey: String,
+        val vmId: String,
         val session: LinkSession,
         val seq: Long,
     )
@@ -262,25 +263,26 @@ object EchoMuseRuntime {
     private val pendingEndCalls = ArrayDeque<PendingEndCall>()
     private val endCallFlushMutex = Mutex()
 
-    private data class CachedVmTarget(
-        val ownerKey: String,
-        val vmId: String,
-        val vmAuthToken: String,
-        val noiseHost: String,
-        val apiRoot: String,
-        val cachedAtElapsedMs: Long,
-    )
-
     private class PrewarmedVoiceLink(
-        val target: CachedVmTarget,
+        override val target: CachedVmTarget,
         val session: LinkSession,
         val stopSignal: CompletableDeferred<Unit>,
-        val job: Job,
-        val createdAtElapsedMs: Long,
-    )
+        override val job: Job,
+        override val createdAtElapsedMs: Long,
+    ) : VoicePrewarmer.Link {
+        override val isOpen get() = session.isReadyAndOpen
 
-    private const val VM_CACHE_MAX_AGE_MS = 25 * 60_000L
-    private const val PREWARM_MAX_AGE_MS = 25 * 60_000L
+        override suspend fun awaitReady() {
+            session.waitTransportReady(20_000L)
+            Log.i(TAG, "Voice Noise session prewarmed in ${SystemClock.elapsedRealtime() - createdAtElapsedMs}ms (vm=${target.vmId})")
+        }
+
+        override fun close() {
+            stopSignal.complete(Unit)
+            job.cancel()
+        }
+    }
+
     private const val POST_HANGUP_GUARD_MS = 1_000L
     private const val WAKE_CHIME_MUTE_MS = 340L
     private const val READY_CHIME_MUTE_MS = 190L
@@ -288,11 +290,17 @@ object EchoMuseRuntime {
     private const val AVATAR_SYNC_INTERVAL_MS = 10_000L
     private const val CALL_AVATAR_SYNC_INTERVAL_MS = 2_000L
 
-    private val prewarmLock = Any()
-    @Volatile
-    private var cachedVmTarget: CachedVmTarget? = null
-    private var prewarmedVoiceLink: PrewarmedVoiceLink? = null
-    private var prewarmLauncherJob: Job? = null
+    private val voicePrewarmer = VoicePrewarmer(
+        scope = scope,
+        canWarm = { owner, vmId ->
+            val control = activeControlLink.get()
+            !isCallActive && control?.ownerKey == owner && control.vmId == vmId &&
+                control.session.isReadyAndOpen && _state.value.linkConnected &&
+                _state.value.suspendedVmId == null && _state.value.pairedOwnerKey == owner
+        },
+        refreshTarget = ::refreshPrewarmTarget,
+        connect = ::openPrewarmedVoiceLink,
+    )
 
     @Volatile
     private var currentVoiceCall: RealtimeVoiceCall? = null
@@ -405,7 +413,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         linkLoopJob = null
         avatarSyncJob?.cancel()
         avatarSyncJob = null
-        clearPrewarmedVoiceLink(clearVmCache = true)
+        voicePrewarmer.clear(clearVmCache = true)
         clearPendingEndCalls()
         activeControlLink.set(null)
         activeLinkOwnerKey = ""
@@ -654,13 +662,9 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             }
         }
         val liveOwner = store?.loadPairing()?.pairingId ?: newOwnerKey
-        val cachedOwner = cachedVmTarget?.ownerKey
-        val prewarmOwner = synchronized(prewarmLock) { prewarmedVoiceLink?.target?.ownerKey }
-        if (liveOwner.isEmpty() ||
-            (cachedOwner != null && cachedOwner != liveOwner) ||
-            (prewarmOwner != null && prewarmOwner != liveOwner)
-        ) {
-            clearPrewarmedVoiceLink(clearVmCache = true)
+        val cachedOwner = voicePrewarmer.cachedTarget?.ownerKey
+        if (liveOwner.isEmpty() || (cachedOwner != null && cachedOwner != liveOwner)) {
+            voicePrewarmer.clear(clearVmCache = true)
         }
     }
 
@@ -684,7 +688,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         if (store?.matchesPairing(ownerKey) != true) return
         val alreadyConnected = hasLiveControlSession(ownerKey)
         if (!alreadyConnected && (activeLinkOwnerKey != ownerKey || linkLoopJob?.isActive != true)) {
-            restartLinkLoop(forOwnerKey = ownerKey, clearVmCache = cachedVmTarget?.ownerKey != ownerKey)
+            restartLinkLoop(forOwnerKey = ownerKey, clearVmCache = voicePrewarmer.cachedTarget?.ownerKey != ownerKey)
         }
     }
 
@@ -719,7 +723,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         if (!st.matchesPairing(ownerKey)) return
         val alreadyConnected = hasLiveControlSession(ownerKey)
         if (!alreadyConnected && (activeLinkOwnerKey != ownerKey || linkLoopJob?.isActive != true)) {
-            restartLinkLoop(forOwnerKey = ownerKey, clearVmCache = cachedVmTarget?.ownerKey != ownerKey)
+            restartLinkLoop(forOwnerKey = ownerKey, clearVmCache = voicePrewarmer.cachedTarget?.ownerKey != ownerKey)
         }
     }
 
@@ -747,7 +751,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             clearPendingEndCalls()
             if (baseDir != null) AvatarSync.clearCache(baseDir)
         }
-        clearPrewarmedVoiceLink(clearVmCache = true)
+        voicePrewarmer.clear(clearVmCache = true)
         refreshStateFromDisk()
         _state.update { prev ->
             if (st != null && st.loadPairing() != null) prev
@@ -911,11 +915,11 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     var targetToken = ""
                     var targetNoiseHost = ServerHosts.noiseHost(pairing.noiseHost)
 
-                    val cached = cachedVmTarget
+                    val cached = voicePrewarmer.cachedTarget
                     if (allowCache &&
                         cached != null &&
                         cached.ownerKey == ownerKey &&
-                        (SystemClock.elapsedRealtime() - cached.cachedAtElapsedMs) < VM_CACHE_MAX_AGE_MS
+                        (SystemClock.elapsedRealtime() - cached.cachedAtElapsedMs) < VoicePrewarmer.MAX_AGE_MS
                     ) {
                         targetVmId = cached.vmId
                         targetToken = cached.vmAuthToken
@@ -1234,7 +1238,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     }
                 }
 
-                val prewarmed = takePrewarmedVoiceLink(ownerKey)
+                val prewarmed = voicePrewarmer.take(ownerKey)
                 if (prewarmed != null) {
                     voiceLinkStop = prewarmed.stopSignal
                     Log.i(TAG, "startVoiceCall: fast-path prewarmed Noise session (${SystemClock.elapsedRealtime() - callStartMs}ms, video=$useVideoCall)")
@@ -1253,7 +1257,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                         }
                         voiceLinkStop?.complete(Unit)
                         voiceLinkStop = null
-                        cachedVmTarget = null
+                        voicePrewarmer.clear(clearVmCache = true)
                         val fresh = openFreshVoiceSession(allowCache = false) ?: return@launch
                         voiceLinkStop = fresh.second
                         runOnSession(fresh.first, usedPrewarmed = false)
@@ -1613,7 +1617,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
     }
 
     private fun restartLinkLoop(forOwnerKey: String = store?.loadPairing()?.pairingId ?: "", clearVmCache: Boolean = false) {
-        clearPrewarmedVoiceLink(clearVmCache = clearVmCache)
+        voicePrewarmer.clear(clearVmCache = clearVmCache)
         val oldStop = linkStopDeferred
         linkStopDeferred = null
         oldStop?.complete(Unit)
@@ -1641,142 +1645,47 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         noiseHost: String,
         apiRoot: String,
     ) {
-        cachedVmTarget = CachedVmTarget(
-            ownerKey = ownerKey,
-            vmId = vmId,
-            vmAuthToken = vmAuthToken,
-            noiseHost = noiseHost,
-            apiRoot = apiRoot,
-            cachedAtElapsedMs = SystemClock.elapsedRealtime(),
-        )
-    }
-
-    private fun clearPrewarmedVoiceLink(clearVmCache: Boolean) {
-        synchronized(prewarmLock) {
-            prewarmLauncherJob?.cancel()
-            prewarmLauncherJob = null
-            prewarmedVoiceLink?.let { link ->
-                link.stopSignal.complete(Unit)
-                link.job.cancel()
-            }
-            prewarmedVoiceLink = null
-            if (clearVmCache) {
-                cachedVmTarget = null
-            }
-        }
-    }
-
-    private fun takePrewarmedVoiceLink(ownerKey: String): PrewarmedVoiceLink? {
-        synchronized(prewarmLock) {
-            prewarmLauncherJob?.cancel()
-            prewarmLauncherJob = null
-            val existing = prewarmedVoiceLink ?: return null
-            prewarmedVoiceLink = null
-            val ageMs = SystemClock.elapsedRealtime() - existing.createdAtElapsedMs
-            if (existing.target.ownerKey == ownerKey &&
-                ageMs < PREWARM_MAX_AGE_MS &&
-                existing.session.isReadyAndOpen
-            ) {
-                return existing
-            }
-            existing.stopSignal.complete(Unit)
-            existing.job.cancel()
-            return null
-        }
+        voicePrewarmer.cache(CachedVmTarget(ownerKey, vmId, vmAuthToken, noiseHost, apiRoot))
     }
 
     private fun ensurePrewarmedVoiceLink(delayMs: Long = 0L) {
-        val st = store ?: return
-        val pairing = st.loadPairing() ?: return
-        val target = cachedVmTarget ?: return
-        if (isCallActive || !isNetworkOnline()) return
-        if (target.ownerKey != pairing.pairingId) return
+        val control = activeControlLink.get() ?: return
+        voicePrewarmer.ensure(control.ownerKey, control.vmId, delayMs)
+    }
 
-        synchronized(prewarmLock) {
-            val existing = prewarmedVoiceLink
-            if (existing != null &&
-                existing.target.ownerKey == target.ownerKey &&
-                existing.target.vmId == target.vmId &&
-                existing.job.isActive &&
-                (SystemClock.elapsedRealtime() - existing.createdAtElapsedMs) < PREWARM_MAX_AGE_MS
-            ) {
-                return
-            }
-            prewarmLauncherJob?.cancel()
-            prewarmLauncherJob = scope.launch {
-                if (delayMs > 0L) delay(delayMs)
-                if (isCallActive || !isNetworkOnline()) return@launch
-                val curTarget = cachedVmTarget ?: return@launch
-                val curPairing = st.loadPairing() ?: return@launch
-                val ownerKey = curPairing.pairingId
-                if (curTarget.ownerKey != ownerKey) return@launch
-
-                val stopDef = CompletableDeferred<Unit>()
-                val candidate = LinkSession(
-                    noiseHost = curTarget.noiseHost,
-                    vmId = curTarget.vmId,
-                    vmAuthToken = curTarget.vmAuthToken,
-                    device = buildDeviceDescription(curPairing.nodeId),
-                    registerDevice = false,
-                    appId = "hatch-web",
-                    ownerGuard = { st.matchesPairing(ownerKey) },
-                )
-                val startedAt = SystemClock.elapsedRealtime()
-                lateinit var holder: PrewarmedVoiceLink
-                val runJob = scope.launch(start = CoroutineStart.LAZY) {
-                    val outcome = candidate.run(stopDef)
-                    var shouldRewarm = false
-                    synchronized(prewarmLock) {
-                        if (prewarmedVoiceLink === holder) {
-                            prewarmedVoiceLink = null
-                            shouldRewarm = outcome == LinkOutcome.CLOSED &&
-                                _state.value.linkConnected &&
-                                !isCallActive &&
-                                (SystemClock.elapsedRealtime() - startedAt) >= 15_000L
-                        }
-                    }
-                    if (shouldRewarm) {
-                        ensurePrewarmedVoiceLink(delayMs = 5_000L)
-                    }
-                }
-                holder = PrewarmedVoiceLink(
-                    target = curTarget,
-                    session = candidate,
-                    stopSignal = stopDef,
-                    job = runJob,
-                    createdAtElapsedMs = startedAt,
-                )
-                synchronized(prewarmLock) {
-                    prewarmedVoiceLink?.let { prev ->
-                        prev.stopSignal.complete(Unit)
-                        prev.job.cancel()
-                    }
-                    prewarmedVoiceLink = holder
-                }
-                runJob.start()
-                try {
-                    candidate.waitTransportReady(20_000L)
-                    Log.i(TAG, "Voice Noise session prewarmed in ${SystemClock.elapsedRealtime() - startedAt}ms (vm=${curTarget.vmId})")
-                } catch (e: CancellationException) {
-                    synchronized(prewarmLock) {
-                        if (prewarmedVoiceLink === holder) {
-                            prewarmedVoiceLink = null
-                        }
-                    }
-                    stopDef.complete(Unit)
-                    runJob.cancel()
-                    throw e
-                } catch (_: Exception) {
-                    synchronized(prewarmLock) {
-                        if (prewarmedVoiceLink === holder) {
-                            prewarmedVoiceLink = null
-                        }
-                    }
-                    stopDef.complete(Unit)
-                    runJob.cancel()
-                }
-            }
+    private suspend fun refreshPrewarmTarget(ownerKey: String, vmId: String): CachedVmTarget? {
+        if (!isNetworkOnline()) return null
+        val st = store ?: return null
+        val pairing = st.loadPairing()?.takeIf { it.pairingId == ownerKey } ?: return null
+        val apiRoot = ServerHosts.apiRoot(pairing.apiUrlV2)
+        val (vms, status) = MuseApi.fetchVmsWithStatus(pairing.accessToken, apiRoot)
+        val vm = vms.firstOrNull { MuseApi.vmSessionId(it) == vmId && !it.suspended }
+        if (vm == null) {
+            Log.w(TAG, "Voice prewarm: no matching active VM (HTTP $status)")
+            return null
         }
+        if (!st.matchesPairing(ownerKey)) return null
+        return CachedVmTarget(ownerKey, vmId, vm.vmAuthToken, ServerHosts.noiseHost(pairing.noiseHost), apiRoot)
+    }
+
+    private fun openPrewarmedVoiceLink(target: CachedVmTarget): PrewarmedVoiceLink? {
+        if (!isNetworkOnline()) return null
+        val st = store ?: return null
+        val pairing = st.loadPairing()?.takeIf { it.pairingId == target.ownerKey } ?: return null
+        val session = LinkSession(
+            noiseHost = target.noiseHost,
+            vmId = target.vmId,
+            vmAuthToken = target.vmAuthToken,
+            device = buildDeviceDescription(pairing.nodeId),
+            registerDevice = false,
+            appId = "hatch-web",
+            ownerGuard = { st.matchesPairing(target.ownerKey) },
+        )
+        val stop = CompletableDeferred<Unit>()
+        val started = SystemClock.elapsedRealtime()
+        // The transport outlives the refresh worker when a call takes ownership.
+        val job = scope.launch { session.run(stop) }
+        return PrewarmedVoiceLink(target, session, stop, job, started)
     }
 
     internal fun handleControlRegistered(
@@ -1795,10 +1704,10 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         if (st != null && !st.matchesPairing(ownerKey)) return
         val link = activeControlLink.updateAndGet { cur ->
             when {
-                cur == null -> OwnedControlSession(ownerKey, session, sessionSeq)
+                cur == null -> OwnedControlSession(ownerKey, vmId, session, sessionSeq)
                 cur.ownerKey == ownerKey && cur.session === session -> cur
                 cur.ownerKey == ownerKey && cur.session.isReadyAndOpen && cur.seq > sessionSeq -> cur
-                else -> OwnedControlSession(ownerKey, session, sessionSeq)
+                else -> OwnedControlSession(ownerKey, vmId, session, sessionSeq)
             }
         }
         if (link == null || link.session !== session || !session.isReadyAndOpen) {
@@ -2041,7 +1950,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 clearPendingEndCalls()
                 if (baseDir != null) AvatarSync.clearCache(baseDir)
             }
-            clearPrewarmedVoiceLink(clearVmCache = true)
+            voicePrewarmer.clear(clearVmCache = true)
             avatarSyncJob?.cancel()
             avatarSyncJob = null
             avatarSyncOwnerKey = ""
@@ -2069,7 +1978,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
     private suspend fun rotateDeviceTokenWithStatus(pairing: SavedPairing): Pair<Boolean, Int?> {
         val st = store ?: return false to null
         val result = st.refresh(pairing)
-        if (result.first || result.second == 401) clearPrewarmedVoiceLink(clearVmCache = true)
+        if (result.first || result.second == 401) voicePrewarmer.clear(clearVmCache = true)
+        if (result.first) ensurePrewarmedVoiceLink()
         if (result.second == 401 && st.loadPairing() == null) {
             handleAuthUnpaired("refresh_rejected", "デバイストークンが拒否されました。再ペアリングしてください。")
         }
