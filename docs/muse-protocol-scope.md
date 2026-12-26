@@ -6,7 +6,7 @@ Meta の `muse-gadget-sdk` に対する仕様追随、公式テストベクタ�
 ## 対象
 
 - 通信・認証（Noise XX、Protobuf、BLE Community Pairing v5、VM 選択、Device API、Link、クラッシュレポート送信）、音声・映像通話（24kHz PCM・Opus・ICE-lite STUN・SRTP/SRTCP・MediaCodec H.264 デコード）、アバター同期、効果音再生（`sound.play`）、ウェイクワード推論は `muse-gadget-android` の公開 API を利用する。
-- チャット本文の抽出、汎用的な端末の遠隔操作、Wi-Fi 設定、他機種のファームウェアは対象外。Echo Muse は `echomuse.health`（利用中の `muse-gadget-android` タグを返す `sdk_version` を含む）、`display.card`、`sound.play`、`device.guide` と以下の端末操作コマンドを公開する（`device.*` は SDK 予約接頭辞のため `device.health` は `echomuse.health` に改名した）。
+- チャット履歴の一括取得、汎用的な端末の遠隔操作、Wi-Fi 設定、他機種のファームウェアは対象外。Echo Muse は `echomuse.health`（利用中の `muse-gadget-android` タグを返す `sdk_version` を含む）、`display.card`、`sound.play`、`device.guide` と以下の端末操作コマンドを公開する（`device.*` は SDK 予約接頭辞のため `device.health` は `echomuse.health` に改名した）。
 - `SavedPairing` は `pairing_id` フィールドを必須とする。`pairing_id` を持たない旧形式の `pairing.json` は読み込まれないため、更新後は再ペアリングが必要。
 
 <a id="settings-commands"></a>
@@ -16,10 +16,11 @@ Echo Show の制御接続で次のコマンドを登録します。設定値を�
 
 | コマンド | 引数と動作 |
 |---|---|
-| `settings.get` | 音量とシステムの画面輝度を取得できる場合は百分率で返し、夜間モード、次の通話モード、ウェイクワードの設定、壁紙の種類も返します |
+| `settings.get` | 音量とシステムの画面輝度を取得できる場合は百分率で返し、夜間モード、次の会話モード、ウェイクワードの設定、壁紙の種類も返します |
 | `settings.set_night_mode` | `enabled` に真偽値を指定します。通話中は減光しません |
 | `settings.set_layout_swap` | `enabled` が `true` なら待機中に時計とアバターを自動で入れ替え、`false` なら時計を左に固定します。初期値は `true` です。`settings.get` の `layout_swap` で確認できます |
-| `settings.set_call_mode` | `mode` に `audio` または `video` を指定します。進行中の通話には影響しません |
+| `settings.set_dlna_renderer` | `enabled` が `true` なら Echo Show 内蔵の DLNA オーディオレシーバーを起動し、`false` なら停止します。初期値は `true` です。`settings.get` の `dlna_renderer` で確認できます |
+| `settings.set_call_mode` | `mode` に `audio` または `video` を指定します。次の会話から反映されます |
 | `settings.set_wake_word` | `enabled` に真偽値を指定します。マイクボタンは引き続き使えます |
 | `settings.set_sensitivity` | `level` に `low`、`default`、`high` のいずれかを指定します |
 | `wallpaper.set` | `path` に Muse の仮想マシン上の画像を指定します。例として `workspace/sunset.jpg` が使えます |
@@ -31,7 +32,20 @@ Echo Show の制御接続で次のコマンドを登録します。設定値を�
 | `dashboard.set_icon` | 照明の `slot` と `icon` を指定します。アイコンは `bulb`、`monitor`、`desk`、`ceiling`、`plug`、`power` から選べます |
 | `dashboard.set_unit` | センサーの `slot` と `unit` を指定します。自動は `auto`、非表示は `hidden`、換算は画面と同じ単位、独自表記は 6 文字以内です |
 
-センサーの `slot` は `temperature`、`humidity`、`co2`、照明は `light`、`monitor_light` です。例えばモニターライトのアイコンを変更するには、`dashboard.set_icon` に `{"slot":"monitor_light","icon":"desk"}` を渡します。変更には本体での Home Assistant の初期設定が必要です。エンティティ ID は手入力時と同じく形式と種類を検証します。実在しない ID を指定すると値を取得できません。接続先やトークンは返しません。
+センサーの `slot` は `temperature`、`humidity`、`co2`、照明は `light`、`monitor_light`、ウィジェットは `calendar`（カンマ区切りで複数指定可）・`weather`・`media_player` です。例えばモニターライトのアイコンを変更するには、`dashboard.set_icon` に `{"slot":"monitor_light","icon":"desk"}` を渡します。変更には本体での Home Assistant の初期設定が必要です。エンティティ ID は手入力時と同じく形式と種類を検証します。実在しない ID を指定すると値を取得できません。接続先やトークンは返しません。
+
+## Music Assistant 連携（`music.*`）
+
+Home Assistant の設定で Music Assistant 統合が作成した `media_player.*` を選択します。検索時には、このプレイヤーのエンティティ登録情報から `config_entry_id` を取得します。
+
+DLNA の音声配信に HTTP を使う場合は、配信 URL のホスト名または IPv4 アドレスをリポジトリ直下の `local.properties` に `dlnaHttpHost=192.168.1.20` の形式で指定してから APK をビルドします。例のアドレスは実際の配信元に置き換えてください。初期値は `homeassistant.local` で、ビルド時の `-PdlnaHttpHost=...` が優先されます。HTTP の許可は指定したホストに限られます。
+
+| コマンド | 引数と動作 |
+|---|---|
+| `music.play` | 必須 `query`、任意 `media_type`（`track` / `album` / `artist` / `playlist` / `radio`）、`artist`、`album`、`enqueue`（`play` / `replace` / `next` / `add`）、`radio_mode` を指定して `music_assistant.play_media` を実行します |
+| `music.search` | 必須 `query`、任意 `media_type`、`artist`、`album`、`limit`（1〜10）を指定して `music_assistant.search` を実行し、候補と URI を返します |
+| `music.pause` / `music.resume` / `music.next` / `music.previous` / `music.stop` | 登録済みの `media_player.*` に一時停止・再生・次へ・前へ・停止を送信します |
+| `music.now_playing` | 現在の再生状態、曲名、アーティスト、アルバム、音量（百分率）を返します |
 
 壁紙は `workspace/` 内の静止画を使います。対応形式は JPEG、PNG、WebP で、1 枚あたりの上限は 1 MiB、2400 万画素です。外部 URL は受け付けません。1 枚でも読み込みや保存に失敗したときは従来の壁紙一式を維持します。`settings.get` で登録枚数の `wallpaper_count` と間隔の `interval_minutes` を確認できます。
 
