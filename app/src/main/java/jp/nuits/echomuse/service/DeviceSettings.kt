@@ -1,6 +1,7 @@
 package jp.nuits.echomuse.service
 
 import android.content.Context
+import jp.nuits.echomuse.audio.normalizeDlnaHost
 import jp.nuits.muse.protocol.CommandFailure
 import jp.nuits.muse.wakeword.WakeSensitivity
 import org.json.JSONObject
@@ -18,7 +19,11 @@ data class DeviceSettings(
     val sensitivity: WakeSensitivity = WakeSensitivity.DEFAULT,
     val layoutSwap: Boolean = true,
     val dlnaRenderer: Boolean = true,
+    // Only a manual override is persisted. A discovered IP belongs to one HA connection.
+    val dlnaHttpHost: String? = null,
 ) {
+    internal val discoverDlnaHost get() = dlnaRenderer && dlnaHttpHost == null
+
     companion object {
         private fun preferences(context: Context) =
             context.getSharedPreferences("device_settings", Context.MODE_PRIVATE)
@@ -35,6 +40,7 @@ data class DeviceSettings(
                 sensitivity = WakeSensitivity.entries.find { it.name == level } ?: WakeSensitivity.DEFAULT,
                 layoutSwap = prefs.getBoolean("layout_swap", true),
                 dlnaRenderer = prefs.getBoolean("dlna_renderer", true),
+                dlnaHttpHost = prefs.getString("dlna_http_host", null)?.let(::normalizeDlnaHost),
             )
         }
     }
@@ -48,6 +54,7 @@ data class DeviceSettings(
             .putString("sensitivity", sensitivity.name)
             .putBoolean("layout_swap", layoutSwap)
             .putBoolean("dlna_renderer", dlnaRenderer)
+            .putString("dlna_http_host", dlnaHttpHost)
             .apply()
     }
 

@@ -18,6 +18,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -29,12 +30,11 @@ class MusicCommandsTest {
     private lateinit var client: HomeClient
     private val received = LinkedBlockingQueue<JSONObject>()
     private val sockets = LinkedBlockingQueue<WebSocket>()
-    private val localSkips = LinkedBlockingQueue<() -> Boolean>()
 
     @Before fun startServer() {
         server = MockWebServer()
         server.start()
-        client = HomeClient(retryMs = 50, commandTimeoutMs = 2_000, holdLocalSkip = { localSkips.add(it) })
+        client = HomeClient(retryMs = 50, commandTimeoutMs = 2_000)
     }
 
     @After fun stopServer() {
@@ -93,54 +93,20 @@ class MusicCommandsTest {
         send("""{"type":"result","id":${request.getInt("id")},"success":true,"result":{}}""")
     }
 
-    @Test fun skipWaitsForActualPlaybackBeforePausingAndDoesNotPauseLaterPlays() {
+    @Test fun nextAndPreviousSendOnlyTheRequestedCommandWhilePaused() {
         val ws = connectWithMediaPlayer()
         ws.setPlayerState("paused")
         client.mediaNext()
         ws.acknowledge("media_next_track")
         ws.setPlayerState("buffering")
-        assertEquals(null, received.poll(100, TimeUnit.MILLISECONDS))
         ws.setPlayerState("playing")
-        ws.acknowledge("media_pause")
-        ws.setPlayerState("paused")
-        ws.setPlayerState("playing")
-        client.mediaPrevious()
-        ws.acknowledge("media_previous_track")
-        assertEquals(null, received.poll(100, TimeUnit.MILLISECONDS))
-    }
+        assertNull(received.poll(150, TimeUnit.MILLISECONDS))
 
-    @Test fun repeatedPausedSkipsHoldOnlyTheLatestTrackAndRespectExplicitPlay() {
-        val ws = connectWithMediaPlayer()
-        ws.setPlayerState("paused")
-        client.mediaNext()
-        ws.acknowledge("media_next_track")
-        ws.setPlayerState("buffering")
-        client.mediaPrevious()
-        ws.acknowledge("media_previous_track")
-        assertFalse(localSkips.remove().invoke())
-        val claim = localSkips.remove()
-        assertTrue(claim())
-        assertFalse(claim())
         ws.setPlayerState("paused")
         client.mediaPrevious()
         ws.acknowledge("media_previous_track")
-        client.toggleMediaPlayPause()
-        ws.acknowledge("media_play")
-        assertFalse(localSkips.remove().invoke())
         ws.setPlayerState("playing")
-        assertEquals(null, received.poll(100, TimeUnit.MILLISECONDS))
-    }
-
-    @Test fun disconnectedSkipCannotPausePlaybackOnAnotherConnection() {
-        val ws = connectWithMediaPlayer()
-        ws.setPlayerState("paused")
-        client.mediaNext()
-        ws.acknowledge("media_next_track")
-        val claim = localSkips.remove()
-        client.stop()
-        connectWithMediaPlayer()
-        assertFalse(claim())
-        assertEquals(null, received.poll(100, TimeUnit.MILLISECONDS))
+        assertNull(received.poll(150, TimeUnit.MILLISECONDS))
     }
 
     @Test fun playSearchTransportAndNowPlayingWorkOverHomeAssistant() = runBlocking {

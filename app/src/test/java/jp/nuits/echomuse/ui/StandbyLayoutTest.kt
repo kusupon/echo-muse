@@ -17,6 +17,7 @@ import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.ImageView
+import android.widget.EditText
 import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
@@ -117,6 +118,42 @@ class StandbyLayoutTest {
         assertFalse(toggle.isChecked)
         render(paired)
         assertTrue(toggle.isChecked)
+    }
+
+    @Test fun dlnaHostEditorValidatesSavesAndClosesForCalls() {
+        render(paired)
+        ReflectionHelpers.callInstanceMethod<Unit>(activity, "openSettings")
+        val button = view("dlnaHostButton") as TextView
+        assertEquals("自動", button.text)
+        button.performClick()
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        val input = dialog.findViewById<EditText>(android.R.id.edit)
+        assertEquals("", input.text.toString())
+        input.setText("http://192.168.1.5:8097")
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        assertNotNull(input.error)
+        assertTrue(dialog.isShowing)
+        assertEquals(paired.settings, state.value.settings)
+        input.setText(" 192.168.1.5 ")
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(dialog.isShowing)
+        assertEquals("192.168.1.5", button.text)
+        assertEquals(paired.settings.copy(dlnaHttpHost = "192.168.1.5"), state.value.settings)
+        button.performClick()
+        val reopened = ShadowAlertDialog.getLatestAlertDialog()
+        assertTrue(reopened.isShowing)
+        assertEquals("192.168.1.5", reopened.findViewById<EditText>(android.R.id.edit).text.toString())
+        reopened.getButton(AlertDialog.BUTTON_NEUTRAL).performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertNull(state.value.settings.dlnaHttpHost)
+        assertEquals("自動", button.text)
+        button.performClick()
+        val draft = ShadowAlertDialog.getLatestAlertDialog()
+        draft.findViewById<EditText>(android.R.id.edit).setText("192.168.1.6")
+        render(state.value.copy(callPhase = CallPhase.LISTENING))
+        assertFalse(draft.isShowing)
+        assertNull(state.value.settings.dlnaHttpHost)
     }
 
     private fun openWallpapers(): AlertDialog {

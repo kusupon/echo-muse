@@ -2,13 +2,10 @@ package jp.nuits.echomuse.audio
 
 import android.media.MediaDataSource
 import okhttp3.Call
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import java.io.BufferedInputStream
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.concurrent.TimeUnit
 
 /** Android 11 rejects the unknown data length in Music Assistant's PCM stream. */
 internal fun normalizeStreamingWaveHeader(bytes: ByteArray): Boolean {
@@ -28,12 +25,9 @@ internal fun normalizeStreamingWaveHeader(bytes: ByteArray): Boolean {
     return true
 }
 
-internal class DlnaWaveSource(private val uri: String) : MediaDataSource() {
+/** Stream HTTP audio through the scoped client, patching only unknown-length PCM WAV. */
+internal class DlnaWaveSource(private val source: DlnaStream) : MediaDataSource() {
     private companion object {
-        val client = OkHttpClient.Builder()
-            .followRedirects(false)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .build()
         // Android 11 probes 130 KiB and rewinds before starting the PCM decoder.
         const val PROBE_BYTES = 192 * 1024
     }
@@ -44,19 +38,18 @@ internal class DlnaWaveSource(private val uri: String) : MediaDataSource() {
     private var offset = 0L
     private var replayable = true
     @Volatile private var header: ByteArray? = null
+    @Volatile private var length = -1L
     val unknownDuration get() = header != null
 
     private fun open(position: Long): BufferedInputStream {
-        val request = Request.Builder().url(uri)
-        if (position > 0) request.header("Range", "bytes=$position-")
-        val pending = client.newCall(request.build())
+        val pending = source.newCall(position)
         call = pending
         if (closed) throw IOException("Stream closed")
         val response = pending.execute()
         val body = response.body
         if (!response.isSuccessful || body == null || (position > 0 && response.code != 206)) {
             response.close()
-            throw IOException("WAV request failed: HTTP ${response.code}")
+            throw IOException("DLNA request failed: HTTP ${response.code}")
         }
         val stream = BufferedInputStream(body.byteStream(), PROBE_BYTES)
         input = stream
@@ -74,6 +67,7 @@ internal class DlnaWaveSource(private val uri: String) : MediaDataSource() {
             }
             stream.reset()
             header = prefix.takeIf { count == it.size && normalizeStreamingWaveHeader(it) }
+            length = if (unknownDuration) -1L else body.contentLength()
         }
         return stream
     }
@@ -110,7 +104,7 @@ internal class DlnaWaveSource(private val uri: String) : MediaDataSource() {
         return count
     }
 
-    override fun getSize() = -1L
+    override fun getSize() = length
 
     override fun close() {
         closed = true

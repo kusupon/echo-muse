@@ -34,7 +34,6 @@ internal class HomeClient(
     private val commandTimeoutMs: Long = 10_000,
     private val announcements: HomeAnnouncements? = null,
     private val calendarRefreshMs: Long = 600_000,
-    private val holdLocalSkip: (claim: () -> Boolean) -> Unit = {},
     private val clock: () -> ZonedDateTime = { ZonedDateTime.now() },
 ) {
     private val factory by lazy {
@@ -52,6 +51,8 @@ internal class HomeClient(
     private var activeToken: String? = null
     private var timer: Job? = null
     private var refreshJob: Job? = null
+    private var discoverDlnaHost = false
+    private var discoveryJob: Job? = null
     private var requestCalendarAction: (() -> Unit)? = null
     private var lastCalendarRequestMs = 0L
     private var backoff = retryMs
@@ -60,10 +61,6 @@ internal class HomeClient(
     private val pendingReplies = mutableMapOf<Int, CompletableDeferred<JSONObject>>()
     private var pausedPlayerIdForCall: String? = null
     private var pausedLocalDlnaForCall: Boolean = false
-    private class PausedSkip(val playerId: String, val started: Long = System.nanoTime()) {
-        var pauseRequested = false
-    }
-    private var pausedSkip: PausedSkip? = null
     private var cachedArtworkKey: String? = null
     private var cachedArtworkBytes: ByteArray? = null
 
@@ -84,8 +81,36 @@ internal class HomeClient(
         mutable.value = HomeState(link = reason)
     }
 
+    @Synchronized
+    fun setDlnaDiscovery(enabled: Boolean) {
+        if (discoverDlnaHost == enabled) return
+        discoverDlnaHost = enabled
+        discoveryJob?.cancel()
+        discoveryJob = null
+        mutable.value = mutable.value.copy(dlnaDiscovery = null)
+        if (enabled && mutable.value.link == Link.ONLINE) socket?.let(::discoverDlnaSource)
+    }
+
+    private fun discoverDlnaSource(webSocket: WebSocket) {
+        if (!discoverDlnaHost) return
+        discoveryJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val result = try {
+                val network = request(JSONObject().put("type", "network"), webSocket)
+                DlnaDiscovery(discoverDlnaAddress(network))
+            } catch (e: HomeServiceException) {
+                DlnaDiscovery(permissionDenied = e.code == "unauthorized")
+            }
+            synchronized(this@HomeClient) {
+                if (socket === webSocket && discoveryJob === coroutineContext[Job]) {
+                    mutable.value = mutable.value.copy(dlnaDiscovery = result)
+                }
+            }
+        }
+    }
+
     private fun disconnect() {
-        pausedSkip = null
+        discoveryJob?.cancel()
+        discoveryJob = null
         announcements?.interrupt()
         refreshJob?.cancel()
         refreshJob = null
@@ -112,6 +137,8 @@ internal class HomeClient(
     @Synchronized
     fun start(config: HomeConfig, token: String) {
         disconnect()
+        cachedArtworkKey = null
+        cachedArtworkBytes = null
         activeToken = token
         backoff = retryMs
         mutable.value = HomeState(config, Link.CONNECTING)
@@ -215,7 +242,7 @@ internal class HomeClient(
                                                 event.optJSONObject("a")?.has(calId) == true
                                         }
                                         mutable.value = mutable.value.merge(event)
-                                        restoreSkipPause(webSocket)
+                                        if (!initialized) discoverDlnaSource(webSocket)
                                         initialized = true
                                         timer?.cancel()
                                         timer = null
@@ -468,7 +495,6 @@ internal class HomeClient(
     @Synchronized
     fun toggleMediaPlayPause() {
         val playerId = configuredMediaPlayerId() ?: return
-        pausedSkip = null
         val entity = state.value.entities[playerId]
         val service = when {
             entity?.isPlaying == true -> "media_pause"
@@ -484,56 +510,20 @@ internal class HomeClient(
 
     fun mediaPrevious() = skipTrack("media_previous_track")
 
-    private fun isPending(skip: PausedSkip) = pausedSkip === skip &&
-        System.nanoTime() - skip.started < TimeUnit.MILLISECONDS.toNanos(commandTimeoutMs)
-
-    @Synchronized
-    private fun claimLocalSkip(skip: PausedSkip): Boolean {
-        if (!isPending(skip)) return false
-        pausedSkip = null
-        return true
-    }
-
     @Synchronized
     private fun skipTrack(service: String) {
         val connection = socket ?: return
         val playerId = configuredMediaPlayerId() ?: return
-        val player = state.value.entities[playerId] ?: return
-        val keepPaused = player.isPaused || pausedSkip?.let(::isPending) == true
-        val skip = if (keepPaused) PausedSkip(playerId) else null
-        pausedSkip = skip
-        if (skip != null) holdLocalSkip { claimLocalSkip(skip) }
+        if (playerId !in state.value.entities) return
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             runCatching {
                 callService("media_player", service, targetEntityId = playerId, expectedSocket = connection)
-            }.onFailure {
-                synchronized(this@HomeClient) {
-                    if (pausedSkip === skip) pausedSkip = null
-                }
-            }
-        }
-    }
-
-    // Music Assistant schedules the track change after acknowledging the command.
-    // Pausing immediately would cancel that change. Wait for actual playback instead.
-    private fun restoreSkipPause(connection: WebSocket) {
-        val skip = pausedSkip ?: return
-        val player = state.value.entities[skip.playerId]
-        if (!isPending(skip) || player?.available != true || (skip.pauseRequested && player.isPaused)) {
-            pausedSkip = null
-        } else if (player.isPlaying && !skip.pauseRequested) {
-            skip.pauseRequested = true
-            scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                runCatching {
-                    callService("media_player", "media_pause", targetEntityId = skip.playerId, expectedSocket = connection)
-                }
             }
         }
     }
 
     @Synchronized
     fun mediaStop() {
-        pausedSkip = null
         val playerId = configuredMediaPlayerId() ?: return
         scope.launch {
             runCatching { callService("media_player", "media_stop", targetEntityId = playerId) }
@@ -557,7 +547,6 @@ internal class HomeClient(
 
     @Synchronized
     fun clearCallAutoResume() {
-        pausedSkip = null
         pausedPlayerIdForCall = null
         pausedLocalDlnaForCall = false
     }
@@ -610,32 +599,45 @@ internal class HomeClient(
             )
         }
         if (cached != null) return@withContext cached
-        val baseUrl = endpoint?.removeSuffix("/api/websocket")?.toHttpUrlOrNull()
+        val baseUrl = endpoint?.removeSuffix("api/websocket")?.toHttpUrlOrNull() ?: return@withContext null
         val resolved = when {
-            trimmed.startsWith("/") -> baseUrl?.resolve(trimmed)
-            trimmed.startsWith("https://") || trimmed.startsWith("http://") -> trimmed.toHttpUrlOrNull()
+            trimmed.startsWith("/api/media_player_proxy/") -> baseUrl.resolve(trimmed.drop(1))
+            trimmed.startsWith("/") && !trimmed.startsWith("//") -> baseUrl.resolve(trimmed)
+            trimmed.startsWith("https://") -> trimmed.toHttpUrlOrNull()
             else -> null
         } ?: return@withContext null
         val builder = Request.Builder().url(resolved)
         // Send the HA token only to the configured Home Assistant origin.
-        if (token != null && baseUrl != null &&
-            resolved.scheme == baseUrl.scheme && resolved.host == baseUrl.host && resolved.port == baseUrl.port
-        ) {
+        val sameOrigin = resolved.scheme == baseUrl.scheme && resolved.host == baseUrl.host && resolved.port == baseUrl.port
+        if (trimmed.startsWith("/") && !sameOrigin) return@withContext null
+        if (token != null && sameOrigin) {
             builder.header("Authorization", "Bearer $token")
         }
-        runCatching {
-            factory.newCall(builder.build()).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                val body = resp.body ?: return@use null
-                if (body.contentLength() > 2 * 1024 * 1024) return@use null
-                val bytes = body.bytes()
-                if (bytes.isEmpty() || bytes.size > 2 * 1024 * 1024) return@use null
-                synchronized(this@HomeClient) {
-                    cachedArtworkKey = trimmed
-                    cachedArtworkBytes = bytes
+        val request = builder.build()
+        val limit = 2L * 1024 * 1024
+        // The new cover may not be ready when the player first publishes the track.
+        repeat(2) { attempt ->
+            if (attempt > 0) delay(1_500)
+            try {
+                factory.newCall(request).execute().use { resp ->
+                    if (resp.code == 404 || resp.code in 500..599) return@use
+                    if (!resp.isSuccessful) return@withContext null
+                    val body = resp.body ?: return@withContext null
+                    if (body.contentType()?.type == "text" || body.contentLength() > limit ||
+                        body.source().request(limit + 1)) return@withContext null
+                    val bytes = body.bytes()
+                    if (bytes.isEmpty()) return@use
+                    synchronized(this@HomeClient) {
+                        if (endpoint != mutable.value.config?.endpoint || token != activeToken) return@withContext null
+                        cachedArtworkKey = trimmed
+                        cachedArtworkBytes = bytes
+                    }
+                    return@withContext bytes
                 }
-                bytes
+            } catch (_: IOException) {
+                // Retry once, unless the UI has already moved on to another track.
             }
-        }.getOrNull()
+        }
+        null
     }
 }

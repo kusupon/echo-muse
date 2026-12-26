@@ -48,6 +48,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import jp.nuits.echomuse.BuildConfig
 import jp.nuits.echomuse.audio.AndroidMic24kCapture
 import jp.nuits.echomuse.audio.DlnaRenderer
+import jp.nuits.echomuse.audio.normalizeDlnaHost
 import jp.nuits.echomuse.audio.EarconPlayer
 import jp.nuits.echomuse.home.HomeAssistant
 import jp.nuits.echomuse.ui.MainActivity
@@ -237,15 +238,13 @@ object EchoMuseRuntime {
         }
     }
 
+    @Synchronized
     internal fun startDlnaIfEnabled() {
+        HomeAssistant.client.setDlnaDiscovery(_state.value.settings.discoverDlnaHost)
         synchronized(dlnaLock) {
             dlnaHostActive = true
             syncDlnaLocked(_state.value.settings.dlnaRenderer)
         }
-    }
-
-    internal fun holdLocalSkip(claim: () -> Boolean) {
-        synchronized(dlnaLock) { dlnaRenderer }?.holdLocalSkip(claim)
     }
 
     internal fun stopDlna() {
@@ -261,7 +260,9 @@ object EchoMuseRuntime {
         val ctx = appContext ?: return
         if (enabled) {
             if (dlnaRenderer == null) {
-                dlnaRenderer = DlnaRenderer(ctx).also { it.start() }
+                dlnaRenderer = DlnaRenderer(ctx, httpHost = {
+                    _state.value.settings.dlnaHttpHost ?: HomeAssistant.client.state.value.dlnaDiscovery?.address
+                }).also { it.start() }
             }
         } else {
             val old = dlnaRenderer
@@ -432,6 +433,9 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             appContext?.let { next.save(it) }
             _state.update { it.copy(settings = next) }
             if (next.wakeWord != previous.wakeWord) detectorResetRequested.set(true)
+            if (next.discoverDlnaHost != previous.discoverDlnaHost) {
+                HomeAssistant.client.setDlnaDiscovery(next.discoverDlnaHost)
+            }
             if (next.dlnaRenderer != previous.dlnaRenderer) {
                 synchronized(dlnaLock) { syncDlnaLocked(next.dlnaRenderer) }
             }
@@ -593,6 +597,12 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 
     fun setDlnaRenderer(enabled: Boolean) {
         changeSettings { it.copy(dlnaRenderer = enabled) }
+    }
+
+    fun setDlnaHttpHost(value: String?): Boolean {
+        val host = if (value == null) null else normalizeDlnaHost(value) ?: return false
+        changeSettings { it.copy(dlnaHttpHost = host) }
+        return true
     }
 
     fun startBlePairing(timeoutSec: Int = 600) {

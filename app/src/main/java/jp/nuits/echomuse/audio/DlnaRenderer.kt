@@ -5,7 +5,6 @@ import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.net.wifi.WifiManager
-import android.security.NetworkSecurityPolicy
 import android.util.Log
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
@@ -45,7 +44,7 @@ internal interface DlnaAudioBackend {
     var onTrackCompleted: (() -> Unit)?
 
     val state: DlnaTransportState
-    fun playUri(uri: String, startPaused: Boolean = false)
+    fun play(stream: DlnaStream)
     fun resume(): Boolean
     fun pause(): Boolean
     fun stop()
@@ -70,7 +69,6 @@ internal class AndroidDlnaAudioBackend(private val context: Context) : DlnaAudio
     private var currentState: DlnaTransportState = DlnaTransportState.STOPPED
     private var muted = false
     private var savedVolumeBeforeMute: Int? = null
-    private var loadedUri: String? = null
 
     override val state: DlnaTransportState
         get() = synchronized(lock) { currentState }
@@ -89,29 +87,19 @@ internal class AndroidDlnaAudioBackend(private val context: Context) : DlnaAudio
         val old = player
         player = null
         prepared = false
-        loadedUri = null
         waveSource?.close()
         waveSource = null
         // release() also stops playback and is valid while preparing or after a decoder error.
         if (old != null) runCatching { old.release() }
     }
 
-    override fun playUri(uri: String, startPaused: Boolean) {
-        if (uri.startsWith("http://", ignoreCase = true)) {
-            val host = android.net.Uri.parse(uri).host
-            if (host.isNullOrBlank() || !NetworkSecurityPolicy.getInstance().isCleartextTrafficPermitted(host)) {
-                Log.w(TAG, "DLNA HTTP stream blocked by network policy. Check dlnaHttpHost.")
-                stop()
-                return
-            }
-        }
+    override fun play(stream: DlnaStream) {
         val mp = MediaPlayer()
         synchronized(lock) {
             releasePlayerLocked()
             player = mp
-            loadedUri = uri
             prepared = false
-            updateStateLocked(if (startPaused) DlnaTransportState.PAUSED_PLAYBACK else DlnaTransportState.TRANSITIONING)
+            updateStateLocked(DlnaTransportState.TRANSITIONING)
         }
         try {
             mp.setAudioAttributes(
@@ -120,15 +108,15 @@ internal class AndroidDlnaAudioBackend(private val context: Context) : DlnaAudio
                     .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                     .build(),
             )
-            if (android.net.Uri.parse(uri).path?.endsWith(".wav", ignoreCase = true) == true) {
+            if (!stream.url.isHttps || stream.url.encodedPath.endsWith(".wav", ignoreCase = true)) {
                 synchronized(lock) {
                     if (player !== mp) return
-                    val source = DlnaWaveSource(uri)
+                    val source = DlnaWaveSource(stream)
                     waveSource = source
                     mp.setDataSource(source)
                 }
             } else {
-                mp.setDataSource(uri)
+                mp.setDataSource(stream.url.toString())
             }
             mp.setOnPreparedListener { ready ->
                 synchronized(lock) {
@@ -307,6 +295,7 @@ internal class DlnaProtocolHandler(
     val udn: String,
     val friendlyName: String = "Echo Muse",
     private val backend: DlnaAudioBackend,
+    private val httpHost: () -> String?,
     private val notifyCallback: (service: String, callbackUrl: String, sid: String, seq: Long, lastChangeXml: String) -> Unit = { _, _, _, _, _ -> },
 ) {
     private data class Subscription(
@@ -322,7 +311,6 @@ internal class DlnaProtocolHandler(
     private var currentMeta = ""
     private var nextUri = ""
     private var nextMeta = ""
-    private var pausedSkip: (() -> Boolean)? = null
     private var uriReplaced = false
     private val subscriptions = ConcurrentHashMap<String, Subscription>()
 
@@ -343,15 +331,9 @@ internal class DlnaProtocolHandler(
                 null
             }
         }
-        if (queued != null) {
-            backend.playUri(queued)
-        }
+        // The source may have changed since the controller queued this track.
+        if (queued != null) DlnaStream.from(queued, httpHost())?.let { backend.play(it) }
         emitAvTransportEvent()
-    }
-
-    fun holdLocalSkip(claim: () -> Boolean) {
-        if (backend.state != DlnaTransportState.PAUSED_PLAYBACK) return
-        synchronized(stateLock) { pausedSkip = claim }
     }
 
     fun pauseForVoiceCall(): Boolean {
@@ -403,7 +385,7 @@ internal class DlnaProtocolHandler(
             "SetAVTransportURI" -> {
                 val uri = extractXmlTag(body, "CurrentURI").trim()
                 val meta = extractXmlTag(body, "CurrentURIMetaData")
-                if (uri.isNotEmpty() && !isAllowedMediaUri(uri)) {
+                if (uri.isNotEmpty() && DlnaStream.from(uri, httpHost()) == null) {
                     return soapFault(716, "Resource not found")
                 }
                 synchronized(stateLock) {
@@ -418,7 +400,7 @@ internal class DlnaProtocolHandler(
             "SetNextAVTransportURI" -> {
                 val uri = extractXmlTag(body, "NextURI").trim()
                 val meta = extractXmlTag(body, "NextURIMetaData")
-                if (uri.isNotEmpty() && !isAllowedMediaUri(uri)) {
+                if (uri.isNotEmpty() && DlnaStream.from(uri, httpHost()) == null) {
                     return soapFault(716, "Resource not found")
                 }
                 synchronized(stateLock) {
@@ -430,12 +412,9 @@ internal class DlnaProtocolHandler(
             }
             "Play" -> {
                 val replaced: Boolean
-                val claim: (() -> Boolean)?
                 val uri = synchronized(stateLock) {
                     replaced = uriReplaced
                     uriReplaced = false
-                    claim = pausedSkip
-                    pausedSkip = null
                     currentUri
                 }
                 if (!replaced && backend.state == DlnaTransportState.PAUSED_PLAYBACK && backend.resume()) {
@@ -443,7 +422,8 @@ internal class DlnaProtocolHandler(
                     soapResponse(ns, action, "")
                 } else if (uri.isNotEmpty()) {
                     // A skip replaces the URI, whereas a normal Play resumes the loaded track.
-                    backend.playUri(uri, startPaused = replaced && claim?.invoke() == true)
+                    val stream = DlnaStream.from(uri, httpHost()) ?: return soapFault(716, "Resource not found")
+                    backend.play(stream)
                     emitAvTransportEvent()
                     soapResponse(ns, action, "")
                 } else {
@@ -793,9 +773,6 @@ internal class DlnaProtocolHandler(
                 "http-get:*:audio/L16;rate=44100;channels=2:*," +
                 "http-get:*:*:*"
 
-        fun isAllowedMediaUri(uri: String): Boolean =
-            uri.startsWith("http://", ignoreCase = true) || uri.startsWith("https://", ignoreCase = true)
-
         fun escapeXml(input: String): String = buildString(input.length) {
             for (ch in input) {
                 when (ch) {
@@ -1031,6 +1008,7 @@ internal class DlnaProtocolHandler(
 
 internal class DlnaRenderer(
     private val context: Context,
+    private val httpHost: () -> String?,
     private val friendlyName: String = "Echo Muse",
 ) {
     private val lock = Any()
@@ -1066,7 +1044,7 @@ internal class DlnaRenderer(
             if (eventExecutor.isShutdown) {
                 eventExecutor = Executors.newSingleThreadExecutor()
             }
-            val protocol = DlnaProtocolHandler(udn, friendlyName, audio) { _, callbackUrl, sid, seq, xml ->
+            val protocol = DlnaProtocolHandler(udn, friendlyName, audio, httpHost) { _, callbackUrl, sid, seq, xml ->
                 if (!running) return@DlnaProtocolHandler
                 eventExecutor.execute { sendGenaNotify(callbackUrl, sid, seq, xml) }
             }
@@ -1142,8 +1120,6 @@ internal class DlnaRenderer(
         }
         Log.i(TAG, "DLNA renderer stopped")
     }
-
-    fun holdLocalSkip(claim: () -> Boolean) = handler?.holdLocalSkip(claim)
 
     fun pauseForVoiceCall(): Boolean = handler?.pauseForVoiceCall() ?: false
 

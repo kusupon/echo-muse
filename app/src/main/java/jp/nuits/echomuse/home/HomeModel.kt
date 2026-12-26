@@ -119,6 +119,7 @@ internal data class HomeState(
     val events: List<CalendarEvent> = emptyList(),
     val eventsLoaded: Boolean = false,
     val forecast: WeatherForecast? = null,
+    val dlnaDiscovery: DlnaDiscovery? = null,
 )
 
 internal data class Entity(
@@ -131,6 +132,7 @@ internal data class Entity(
     val mediaArtist: String? = null,
     val mediaAlbum: String? = null,
     val entityPicture: String? = null,
+    val entityPictureLocal: String? = null,
     val volumeLevel: Double? = null,
     val isVolumeMuted: Boolean = false,
 ) {
@@ -140,6 +142,15 @@ internal data class Entity(
     val isPlaying get() = state == "playing"
     val isPaused get() = state == "paused"
 
+    fun artworkUrl(playerId: String): String? {
+        entityPictureLocal?.let { return it }
+        val picture = entityPicture?.takeIf { it.isNotBlank() } ?: return null
+        // Some integrations publish only a direct, cleartext Music Assistant URL.
+        return if (picture.startsWith("http://", ignoreCase = true)) {
+            "/api/media_player_proxy/$playerId?cache=${picture.hashCode()}"
+        } else picture
+    }
+
     fun powerCommand(entityId: String): JSONObject? {
         val domain = entityId.substringBefore('.')
         if (!canSwitch || (domain != "light" && domain != "switch")) return null
@@ -147,6 +158,14 @@ internal data class Entity(
             .put("service", if (on) "turn_off" else "turn_on")
             .put("target", JSONObject().put("entity_id", entityId))
     }
+}
+
+// Authenticate with the existing HA session. Keep the cover revision, never the picture token.
+private fun localArtworkPath(id: String, path: String): String? {
+    val proxy = "/api/media_player_proxy/$id"
+    if (path.substringBefore('?') != proxy) return null
+    val revision = path.substringAfter('?', "").split('&').firstOrNull { it.startsWith("cache=") }
+    return if (revision == null) proxy else "$proxy?$revision"
 }
 
 // subscribe_entities sends complete additions, sparse attribute patches, and removals.
@@ -200,6 +219,8 @@ internal fun HomeState.merge(event: JSONObject): HomeState {
         val mediaArtist = mergeString("media_artist", old?.mediaArtist, 120)
         val mediaAlbum = mergeString("media_album_name", old?.mediaAlbum, 120)
         val entityPicture = mergeString("entity_picture", old?.entityPicture, 512)
+        val entityPictureLocal = mergeString("entity_picture_local", old?.entityPictureLocal, 1024)
+            ?.let { localArtworkPath(id, it) }
         val volumeLevel = mergeDouble("volume_level", old?.volumeLevel)
         val isVolumeMuted = mergeBoolean("is_volume_muted", old?.isVolumeMuted ?: false)
 
@@ -214,6 +235,7 @@ internal fun HomeState.merge(event: JSONObject): HomeState {
             mediaArtist = mediaArtist,
             mediaAlbum = mediaAlbum,
             entityPicture = entityPicture,
+            entityPictureLocal = entityPictureLocal,
             volumeLevel = volumeLevel,
             isVolumeMuted = isVolumeMuted,
         )

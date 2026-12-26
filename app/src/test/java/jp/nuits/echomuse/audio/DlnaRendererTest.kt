@@ -6,6 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DlnaRendererTest {
+    private val httpHost = { "192.168.1.2" }
 
     private class FakeBackend : DlnaAudioBackend {
         override var onStateChanged: ((DlnaTransportState) -> Unit)? = null
@@ -19,9 +20,9 @@ class DlnaRendererTest {
         var volume = 60
         var mutedState = false
 
-        override fun playUri(uri: String, startPaused: Boolean) {
-            playedUris.add(uri)
-            state = if (startPaused) DlnaTransportState.PAUSED_PLAYBACK else DlnaTransportState.PLAYING
+        override fun play(stream: DlnaStream) {
+            playedUris.add(stream.url.toString())
+            state = DlnaTransportState.PLAYING
             onStateChanged?.invoke(state)
         }
 
@@ -78,9 +79,33 @@ class DlnaRendererTest {
             body = """<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:$action xmlns:u="$serviceType">$innerXml</u:$action></s:Body></s:Envelope>""",
         )
 
-    @Test fun pausedSkipPreparesReplacementWithoutPlayingAndResumesThatTrack() {
+    @Test fun changingHostPreservesActivePlaybackButRechecksQueuedAndNewTracks() {
         val backend = FakeBackend()
-        val handler = DlnaProtocolHandler("test", backend = backend)
+        var host = "192.168.1.2"
+        val handler = DlnaProtocolHandler("test", backend = backend, httpHost = { host })
+        fun command(action: String, body: String = "") = handler.handle(
+            soap("/ctl/AVTransport", DlnaProtocolHandler.SERVICE_AV_TRANSPORT, action, body)
+        ).statusCode
+        val first = "http://192.168.1.2/first.wav"
+        val next = "http://192.168.1.3/next.wav"
+        assertEquals(200, command("SetAVTransportURI", "<CurrentURI>$first</CurrentURI>"))
+        assertEquals(200, command("Play"))
+        assertEquals(200, command("SetNextAVTransportURI", "<NextURI>$first</NextURI>"))
+        host = "192.168.1.3"
+        assertEquals(500, command("SetAVTransportURI", "<CurrentURI>$first</CurrentURI>"))
+        assertEquals(500, command("SetNextAVTransportURI", "<NextURI>$first</NextURI>"))
+        assertEquals(DlnaTransportState.PLAYING, backend.state)
+        backend.triggerCompletion()
+        assertEquals(DlnaTransportState.STOPPED, backend.state)
+        assertEquals(500, command("Play"))
+        assertEquals(200, command("SetAVTransportURI", "<CurrentURI>$next</CurrentURI>"))
+        assertEquals(200, command("Play"))
+        assertEquals(listOf(first, next), backend.playedUris)
+    }
+
+    @Test fun playStartsReplacementTrackAndResumesUnchangedTrack() {
+        val backend = FakeBackend()
+        val handler = DlnaProtocolHandler("test", backend = backend, httpHost = httpHost)
         fun command(action: String, body: String = "") {
             val request = soap("/ctl/AVTransport", DlnaProtocolHandler.SERVICE_AV_TRANSPORT, action, body)
             assertEquals(200, handler.handle(request).statusCode)
@@ -90,26 +115,19 @@ class DlnaRendererTest {
         command("SetAVTransportURI", "<CurrentURI>$first</CurrentURI>")
         command("Play")
         command("Pause")
-        handler.holdLocalSkip { true }
-        command("Stop")
         command("SetAVTransportURI", "<CurrentURI>$next</CurrentURI>")
         command("Play")
+        assertEquals(DlnaTransportState.PLAYING, backend.state)
+        command("Pause")
         assertEquals(DlnaTransportState.PAUSED_PLAYBACK, backend.state)
         command("Play")
         assertEquals(DlnaTransportState.PLAYING, backend.state)
         assertEquals(listOf(first, next), backend.playedUris)
-
-        command("Pause")
-        handler.holdLocalSkip { false }
-        command("SetAVTransportURI", "<CurrentURI>$first</CurrentURI>")
-        command("Play")
-        assertEquals(DlnaTransportState.PLAYING, backend.state)
-        assertEquals(first, backend.playedUris.last())
     }
 
     @Test fun deviceDescriptionAndScpdDocumentsAreSelfConsistent() {
         val backend = FakeBackend()
-        val handler = DlnaProtocolHandler("11111111-2222-3333-4444-555555555555", "Echo Muse", backend)
+        val handler = DlnaProtocolHandler("11111111-2222-3333-4444-555555555555", "Echo Muse", backend, httpHost)
 
         val desc = handler.handle(DlnaHttpRequest("GET", "/description.xml", emptyMap(), ""))
         assertEquals(200, desc.statusCode)
@@ -131,7 +149,7 @@ class DlnaRendererTest {
     @Test fun avTransportPlaybackLifecycleNextTrackAndGenaEvents() {
         val backend = FakeBackend()
         val events = mutableListOf<Triple<String, Long, String>>()
-        val handler = DlnaProtocolHandler("udn-1", "Echo Muse", backend) { service, _, _, seq, xml ->
+        val handler = DlnaProtocolHandler("udn-1", "Echo Muse", backend, httpHost) { service, _, _, seq, xml ->
             events.add(Triple(service, seq, xml))
         }
 
@@ -206,7 +224,7 @@ class DlnaRendererTest {
 
     @Test fun renderingControlVolumeMuteAndConnectionManagerProtocols() {
         val backend = FakeBackend()
-        val handler = DlnaProtocolHandler("udn-2", "Echo Muse", backend)
+        val handler = DlnaProtocolHandler("udn-2", "Echo Muse", backend, httpHost)
 
         handler.handle(soap("/ctl/RenderingControl", DlnaProtocolHandler.SERVICE_RENDERING_CONTROL, "SetVolume", "<DesiredVolume>35</DesiredVolume>"))
         assertEquals(35, backend.volume)
@@ -224,7 +242,7 @@ class DlnaRendererTest {
     }
 
     @Test fun ssdpResponsesMatchTargetAndAliveMessages() {
-        val handler = DlnaProtocolHandler("udn-3", "Echo Muse", FakeBackend())
+        val handler = DlnaProtocolHandler("udn-3", "Echo Muse", FakeBackend(), httpHost)
         val all = handler.buildSsdpResponses("ssdp:all", "http://192.168.1.50:49152/description.xml")
         assertEquals(6, all.size)
         val single = handler.buildSsdpResponses(DlnaProtocolHandler.DEVICE_TYPE, "http://192.168.1.50:49152/description.xml")

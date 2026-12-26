@@ -1,47 +1,8 @@
-import java.util.Properties
-
 plugins {
     id("com.android.application")
 }
 
 val museGadgetSdkVersion = "v0.1.0"
-
-// Android's MediaPlayer checks this policy before opening a DLNA stream.
-abstract class DlnaNetworkConfig : DefaultTask() {
-    @get:Input abstract val host: Property<String>
-    @get:OutputDirectory abstract val resources: DirectoryProperty
-
-    @TaskAction
-    fun generate() {
-        val address = host.get().trim()
-        require(address.matches(Regex("[a-zA-Z0-9-]+([.][a-zA-Z0-9-]+)*"))) {
-            "dlnaHttpHost must be a host name or IPv4 address without scheme or port"
-        }
-        val file = resources.file("xml/dlna_network_security.xml").get().asFile
-        file.parentFile.mkdirs()
-        file.writeText("""
-            <network-security-config>
-                <base-config cleartextTrafficPermitted="false" />
-                <domain-config cleartextTrafficPermitted="true">
-                    <domain includeSubdomains="false">$address</domain>
-                </domain-config>
-            </network-security-config>
-        """.trimIndent())
-    }
-}
-
-val localSettings = Properties().apply {
-    val file = rootProject.file("local.properties")
-    if (file.exists()) file.inputStream().use { load(it) }
-}
-androidComponents.onVariants { variant ->
-    val name = variant.name.replaceFirstChar { it.uppercase() }
-    val dlnaNetworkConfig = tasks.register<DlnaNetworkConfig>("generate${name}DlnaNetworkConfig") {
-        host.set(providers.gradleProperty("dlnaHttpHost")
-            .orElse(localSettings.getProperty("dlnaHttpHost", "homeassistant.local")))
-    }
-    variant.sources.res?.addGeneratedSourceDirectory(dlnaNetworkConfig, DlnaNetworkConfig::resources)
-}
 
 android {
     namespace = "jp.nuits.echomuse"

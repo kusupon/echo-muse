@@ -275,6 +275,7 @@ class MainActivity : Activity() {
     private lateinit var callImage: ImageView
     private lateinit var wallpaperSettings: WallpaperSettings
     private var homeDialog: AlertDialog? = null
+    private var dlnaHostDialog: AlertDialog? = null
     private lateinit var clockTextView: TextView
     private lateinit var dateTextView: TextView
     private lateinit var pinnedNoticeView: TextView
@@ -332,6 +333,7 @@ class MainActivity : Activity() {
     private lateinit var wakeSwitch: android.widget.Switch
     private lateinit var layoutSwapSwitch: android.widget.Switch
     private lateinit var dlnaSwitch: android.widget.Switch
+    private lateinit var dlnaHostButton: TextView
     private lateinit var modeButtons: Map<ConversationMode, TextView>
     private lateinit var sensitivityButtons: Map<WakeSensitivity, TextView>
 
@@ -475,6 +477,7 @@ class MainActivity : Activity() {
     }
 
     private fun closeSettings() {
+        dlnaHostDialog?.dismiss()
         settingsOverlay.visibility = View.GONE
         updateStandbyActivity()
     }
@@ -520,6 +523,7 @@ class MainActivity : Activity() {
         callLiveSurface?.release()
         callLiveSurface = null
         homeDialog?.dismiss()
+        dlnaHostDialog?.dismiss()
         wallpaperSettings.dismiss()
         uiScope.cancel()
         super.onDestroy()
@@ -749,7 +753,12 @@ class MainActivity : Activity() {
     private fun startDashboard() {
         if (!resumed || dashboardJob != null) return
         dashboardJob = uiScope.launch {
-            launch { HomeAssistant.client.state.collect { homePanel.render(it) } }
+            launch {
+                HomeAssistant.client.state.collect {
+                    homePanel.render(it)
+                    if (settingsOverlay.visibility == View.VISIBLE) renderDlnaHost(EchoMuseRuntime.state.value)
+                }
+            }
             while (isActive) {
                 updateClockText()
                 delay(60_000L - System.currentTimeMillis() % 60_000L)
@@ -1018,6 +1027,10 @@ class MainActivity : Activity() {
         }
         layoutSwapSwitch = toggle("時計とアバターの自動入れ替え", EchoMuseRuntime::setLayoutSwap)
         dlnaSwitch = toggle("Echo Show を音楽スピーカーにする（DLNA）", EchoMuseRuntime::setDlnaRenderer)
+        dlnaHostButton = row("DLNAの配信元").option("", ::showDlnaHostDialog).apply {
+            maxWidth = 500
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
         val pairing = row("Bluetooth ペアリング")
         pairStatus = label("", 17).apply { setTextColor(settingsSecondary) }
         pairing.addView(pairStatus)
@@ -1037,6 +1050,51 @@ class MainActivity : Activity() {
         token.option("変更") {
             closeSettings()
             showTokenInputDialog()
+        }
+    }
+
+    private fun showDlnaHostDialog() {
+        if (dlnaHostDialog != null) return
+        val input = EditText(this).apply {
+            id = android.R.id.edit
+            isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_DONE
+            typeface = Typeface.MONOSPACE
+            hint = HomeAssistant.client.state.value.dlnaDiscovery?.address ?: "IPv4アドレスまたはホスト名"
+            setText(EchoMuseRuntime.state.value.settings.dlnaHttpHost)
+            setSelectAllOnFocus(true)
+        }
+        val container = FrameLayout(this).apply {
+            setPadding(dp(20), dp(8), dp(20), dp(4))
+            addView(input, MATCH_PARENT, WRAP_CONTENT)
+        }
+        val dialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("DLNAの配信元")
+            .setView(container)
+            .setNeutralButton("自動") { _, _ ->
+                EchoMuseRuntime.setDlnaHttpHost(null)
+                renderSettings(EchoMuseRuntime.state.value)
+            }
+            .setNegativeButton("キャンセル", null)
+            .setPositiveButton("保存", null)
+            .create()
+        dlnaHostDialog = dialog
+        dialog.setOnDismissListener { dlnaHostDialog = null }
+        dialog.show()
+        dialog.window?.applyImmersiveFullscreen()
+        val save = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+        save.setOnClickListener {
+            if (EchoMuseRuntime.setDlnaHttpHost(input.text.toString())) {
+                renderSettings(EchoMuseRuntime.state.value)
+                dialog.dismiss()
+            } else {
+                input.error = "IPv4アドレスまたはホスト名を入力してください"
+            }
+        }
+        input.setOnEditorActionListener { _, action, _ ->
+            action == EditorInfo.IME_ACTION_DONE && save.performClick()
         }
     }
 
@@ -1129,6 +1187,7 @@ class MainActivity : Activity() {
             if (stage == ScreenStage.CALL) {
                 applyCallSide(motion.isSwapped)
                 homeDialog?.dismiss()
+                dlnaHostDialog?.dismiss()
                 wallpaperSettings.dismiss()
                 // Always dismiss settings overlay when a call starts so the Hang-up button is never covered.
                 settingsOverlay.visibility = View.GONE
@@ -1374,11 +1433,23 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun renderDlnaHost(st: EchoMuseUiState) {
+        val discovery = HomeAssistant.client.state.value.dlnaDiscovery
+        val label = st.settings.dlnaHttpHost ?: when {
+            !st.settings.dlnaRenderer || discovery == null -> "自動"
+            discovery.address != null -> "自動  ${discovery.address}"
+            discovery.permissionDenied -> "自動  権限不足"
+            else -> "自動  取得失敗"
+        }
+        if (dlnaHostButton.text != label) dlnaHostButton.text = label
+    }
+
     private fun renderSettings(st: EchoMuseUiState) {
         settingsNightButton.updateNightButton(st.nightDimEnabled)
         wakeSwitch.isChecked = st.wakeWordEnabled
         layoutSwapSwitch.isChecked = st.settings.layoutSwap
         dlnaSwitch.isChecked = st.settings.dlnaRenderer
+        renderDlnaHost(st)
         sensitivityButtons.forEach { (level, button) -> button.selectOption(level == st.wakeSensitivity) }
         modeButtons.forEach { (mode, button) -> button.selectOption(mode == st.settings.mode) }
         tokenStatus.text = if (st.hasSdkToken) "登録済み" else "未登録"

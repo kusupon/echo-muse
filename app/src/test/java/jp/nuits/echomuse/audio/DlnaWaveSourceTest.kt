@@ -23,12 +23,63 @@ class DlnaWaveSourceTest {
         }
     }
 
+    @Test fun cleartextRequiresAnExactSourceAndHttpsRemainsAvailable() {
+        assertEquals("homeassistant.local", normalizeDlnaHost(" HomeAssistant.LOCAL "))
+        for (invalid in listOf("", "192.168.1", "0.0.0.0", "192.168.1.256", "192.168.001.2",
+            "192.168.1.2:8097", "http://192.168.1.2", "host/path", "dlna-stream.invalid", "*.local")) {
+            assertNull(invalid, normalizeDlnaHost(invalid))
+        }
+        val host = "192.168.1.2"
+        assertNull(DlnaStream.from("http://$host:8097/audio", null))
+        assertNotNull(DlnaStream.from("https://other.local/audio", null))
+        assertNotNull(DlnaStream.from("http://$host:8097/audio", host))
+        assertNotNull(DlnaStream.from("https://other.local/audio", host))
+        for (uri in listOf("http://192.168.1.20/audio", "http://$host.example/audio",
+            "http://user@$host/audio", "http://dlna-stream.invalid/", "file:///audio")) {
+            assertNull(uri, DlnaStream.from(uri, host))
+        }
+    }
+
+    @Test fun nonWaveHttpKeepsOriginalHostQueryAndRange() {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody(Buffer().write(ByteArray(250_000))))
+            server.enqueue(MockResponse().setResponseCode(206).setBody("remaining"))
+            val url = server.url("/song.flac?key=a%2Fb").newBuilder().host("127.0.0.1").build()
+            DlnaWaveSource(checkNotNull(DlnaStream.from(url.toString(), url.host))).use { source ->
+                val bytes = ByteArray(9)
+                assertEquals(9, source.readAt(0, bytes, 0, bytes.size))
+                assertEquals(250_000L, source.size)
+                assertEquals(9, source.readAt(200_000, bytes, 0, bytes.size))
+                assertEquals("remaining", String(bytes))
+                val first = server.takeRequest()
+                assertEquals("127.0.0.1:${url.port}", first.getHeader("Host"))
+                assertEquals("/song.flac?key=a%2Fb", first.path)
+                assertEquals("bytes=200000-", server.takeRequest().getHeader("Range"))
+            }
+        }
+    }
+
+    @Test fun cleartextRedirectDoesNotReachSecondServer() {
+        MockWebServer().use { server ->
+            MockWebServer().use { other ->
+                other.enqueue(MockResponse().setBody("unexpected"))
+                val target = other.url("/different").newBuilder().host("127.0.0.1").build()
+                server.enqueue(MockResponse().setResponseCode(302).addHeader("Location", target))
+                val url = server.url("/redirect")
+                val stream = checkNotNull(DlnaStream.from(url.toString(), url.host))
+                stream.newCall(0).execute().use { assertEquals(302, it.code) }
+                assertEquals(0, other.requestCount)
+            }
+        }
+    }
+
     @Test fun streamingPcmSurvivesAndroidProbeAndRewindOnOneConnection() {
         MockWebServer().use { server ->
             val samples = ByteArray(270_000) { (it % 127).toByte() }
             val body = Buffer().write(wave(-1)).write(samples)
             server.enqueue(MockResponse().setChunkedBody(body, 4096))
-            DlnaWaveSource(server.url("/stream.wav").toString()).use { source ->
+            val url = server.url("/stream.wav")
+            DlnaWaveSource(checkNotNull(DlnaStream.from(url.toString(), url.host))).use { source ->
                 val probe = ByteArray(4096)
                 var pos = 0L
                 while (pos < 133120) {

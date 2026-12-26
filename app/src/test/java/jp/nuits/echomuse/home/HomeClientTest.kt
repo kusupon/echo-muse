@@ -72,6 +72,127 @@ class HomeClientTest {
         return socket
     }
 
+    private fun WebSocket.initialState() {
+        send("""{"type":"event","id":1,"event":{"a":{"light.desk":{"s":"off"}}}}""")
+        awaitState { it.link == Link.ONLINE }
+    }
+
+    private fun networkRequest(): Int {
+        val request = message()
+        assertEquals("network", request.getString("type"))
+        return request.getInt("id")
+    }
+
+    private fun WebSocket.replyNetwork(id: Int, address: String) {
+        send("""{"type":"result","id":$id,"success":true,"result":{"adapters":[
+            {"enabled":true,"default":false,"ipv4":[{"address":"192.168.1.22"}]},
+            {"enabled":true,"default":true,"ipv4":[{"address":"$address","network_prefix":24}]}
+        ]}}""")
+    }
+
+    @Test fun discoveryTracksOnlyTheCurrentConnectionAndDoesNotPoll() {
+        client.setDlnaDiscovery(true)
+        start()
+        val socket = subscribe()
+        socket.initialState()
+        socket.replyNetwork(networkRequest(), "192.168.1.30")
+        awaitState { it.dlnaDiscovery?.address == "192.168.1.30" }
+        socket.send("""{"type":"event","id":1,"event":{"c":{"light.desk":{"+":{"s":"on"}}}}}""")
+        awaitState { it.entities["light.desk"]?.on == true }
+        assertTrue(messages.isEmpty())
+        enqueue()
+        socket.close(1000, "reconnect")
+        val fresh = subscribe()
+        assertNull(client.state.value.dlnaDiscovery)
+        fresh.initialState()
+        fresh.replyNetwork(networkRequest(), "10.0.0.8")
+        awaitState { it.dlnaDiscovery?.address == "10.0.0.8" }
+        client.stop()
+        assertNull(client.state.value.dlnaDiscovery)
+    }
+
+    @Test fun permissionFailureAndLateDiscoveryNeverBreakControlsOrOverrideManualMode() {
+        start()
+        val socket = subscribe()
+        socket.initialState()
+        client.setDlnaDiscovery(true)
+        val first = networkRequest()
+        socket.send("""{"type":"result","id":$first,"success":false,"error":{"code":"unauthorized"}}""")
+        val denied = awaitState { it.dlnaDiscovery?.permissionDenied == true }
+        assertNull(denied.dlnaDiscovery?.address)
+        client.switchLight(Slot.LIGHT, denied)
+        val sent = message()
+        assertEquals("turn_on", sent.getString("service"))
+        socket.send("""{"type":"result","id":${sent.getInt("id")},"success":true}""")
+        awaitState { it.pending.isEmpty() }
+        client.setDlnaDiscovery(false)
+        client.setDlnaDiscovery(true)
+        val old = networkRequest()
+        client.setDlnaDiscovery(false)
+        socket.replyNetwork(old, "192.168.1.11")
+        socket.send("""{"type":"event","id":1,"event":{"c":{"light.desk":{"+":{"s":"on"}}}}}""")
+        assertNull(awaitState { it.entities["light.desk"]?.on == true }.dlnaDiscovery)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun discoveryFailsClosedOnAmbiguousOrInvalidNetworks() {
+        fun parse(vararg ips: String): String? {
+            val entries = ips.joinToString(",") { """{"address":"$it"}""" }
+            return discoverDlnaAddress(JSONObject("""{"adapters":[
+                {"enabled":false,"default":true,"ipv4":[{"address":"192.168.1.4"}]},
+                {"enabled":true,"default":true,"ipv4":[$entries]}
+            ]}"""))
+        }
+        assertEquals("172.16.4.1", parse("172.16.4.1"))
+        assertNull(parse("192.168.1.2", "192.168.1.3"))
+        assertNull(parse("127.0.0.1", "192.168.foo.local", "10.0.0.400", "172.32.1.1", "::1"))
+        assertNull(discoverDlnaAddress(JSONObject()))
+    }
+
+    @Test fun musicArtworkUsesHaProxyAndTracksPictureUpdatesWithoutLeakingPictureTokens() = runBlocking {
+        val id = "media_player.echo_muse"
+        val config = HomeConfig(server.url("/prefix/api/websocket").toString(), mapOf(Slot.MEDIA_PLAYER to id))
+        enqueue()
+        client.start(config, "test-only")
+        val ws = checkNotNull(sockets.poll(5, TimeUnit.SECONDS))
+        assertEquals("auth", message().getString("type"))
+        ws.send("""{"type":"auth_ok"}""")
+        assertEquals("subscribe_entities", message().getString("type"))
+        server.takeRequest()
+        val direct = "http://192.168.1.20:8095/imageproxy/cover?size=500"
+        val proxy = "/api/media_player_proxy/$id"
+        ws.send("""{"type":"event","id":1,"event":{"a":{"$id":{"s":"paused","a":{
+            "entity_picture":"$direct","entity_picture_local":"$proxy?token=picture-secret&cache=one"
+        }}}}}""")
+        val initial = awaitState { it.link == Link.ONLINE }.entities.getValue(id)
+        val first = checkNotNull(initial.artworkUrl(id))
+        assertEquals("$proxy?cache=one", first)
+        assertFalse(initial.toString().contains("picture-secret"))
+        server.enqueue(MockResponse().setResponseCode(404))
+        server.enqueue(MockResponse().setHeader("Content-Type", "image/jpeg").setChunkedBody("first", 2))
+        assertEquals("first", client.fetchArtwork(first)?.decodeToString())
+        repeat(2) {
+            val request = checkNotNull(server.takeRequest(3, TimeUnit.SECONDS))
+            assertEquals("/prefix$first", request.path)
+            assertEquals("Bearer test-only", request.getHeader("Authorization"))
+        }
+        assertEquals("first", client.fetchArtwork(first)?.decodeToString())
+        assertEquals(3, server.requestCount)
+        ws.send("""{"type":"event","id":1,"event":{"c":{"$id":{"+":{"a":{
+            "entity_picture_local":"$proxy?cache=two&token=other"
+        }}}}}}""")
+        val next = awaitState { it.entities[id]?.entityPictureLocal == "$proxy?cache=two" }.entities.getValue(id)
+        server.enqueue(MockResponse().setBody("second"))
+        assertEquals("second", client.fetchArtwork(checkNotNull(next.artworkUrl(id)))?.decodeToString())
+        assertEquals("/prefix$proxy?cache=two", server.takeRequest().path)
+        ws.send("""{"type":"event","id":1,"event":{"c":{"$id":{"-":{"a":["entity_picture_local"]}}}}}""")
+        val fallback = awaitState { it.entities[id]?.entityPictureLocal == null }.entities.getValue(id)
+        assertTrue(checkNotNull(fallback.artworkUrl(id)).startsWith("$proxy?cache="))
+        assertNull(client.fetchArtwork(direct))
+        assertNull(client.fetchArtwork("//other.invalid/cover"))
+        assertEquals(4, server.requestCount)
+    }
+
     @Test fun speechUsesOnlyConfiguredServerAndNeverCompetesWithCalls() {
         val played = LinkedBlockingQueue<String>()
         val stopped = LinkedBlockingQueue<Boolean>()

@@ -434,7 +434,7 @@ internal class MusicPage(
             btn.alpha = if (interactive) 1f else 0.4f
         }
 
-        updateArtwork(entity?.entityPicture)
+        updateArtwork(entity?.artworkUrl(id))
     }
 
     private fun setPlayerContentVisible(visible: Boolean) {
@@ -459,8 +459,8 @@ internal class MusicPage(
             return
         }
         if (target == loadedArtworkUrl) return
+        clearArtwork()
         loadedArtworkUrl = target
-        artworkJob?.cancel()
         artworkJob = scope.launch {
             val bytes = HomeAssistant.client.fetchArtwork(target)
             if (loadedArtworkUrl != target) return@launch
@@ -472,8 +472,7 @@ internal class MusicPage(
                 artworkImage.setImageBitmap(bmp)
                 artworkImage.visibility = View.VISIBLE
             } else {
-                artworkImage.setImageDrawable(null)
-                artworkImage.visibility = View.GONE
+                loadedArtworkUrl = null
             }
         }
     }

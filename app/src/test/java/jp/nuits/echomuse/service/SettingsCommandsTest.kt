@@ -77,6 +77,22 @@ class SettingsCommandsTest {
         assertEquals(WakeSensitivity.DEFAULT, DeviceSettings.load(context).sensitivity)
     }
 
+    @Test fun localDlnaHostSurvivesRemoteChangesAndRestart() {
+        assertTrue(DeviceSettings.load(context).discoverDlnaHost)
+        settings = DeviceSettings.load(context).copy(dlnaHttpHost = "192.168.1.55")
+        assertFalse(settings.discoverDlnaHost)
+        settings.save(context)
+        settings = DeviceSettings.load(context)
+        call("settings.set_dlna_renderer", "enabled" to false)
+        assertEquals("192.168.1.55", DeviceSettings.load(context).dlnaHttpHost)
+        assertFalse(call("settings.get").toString().contains("192.168.1.55"))
+        settings.copy(dlnaHttpHost = null).save(context)
+        val automatic = DeviceSettings.load(context)
+        assertNull(automatic.dlnaHttpHost)
+        assertFalse(automatic.discoverDlnaHost)
+        assertTrue(automatic.copy(dlnaRenderer = true).discoverDlnaHost)
+    }
+
     @Test fun preservesLegacyVideoAfterRestart() {
         val prefs = context.getSharedPreferences("device_settings", android.content.Context.MODE_PRIVATE)
         prefs.edit().putBoolean("video", true).apply()

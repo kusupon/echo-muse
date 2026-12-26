@@ -18,18 +18,19 @@ import org.robolectric.util.ReflectionHelpers
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [30], manifest = Config.NONE)
 class AndroidDlnaAudioBackendTest {
-    @Test fun pausedTrackDoesNotStartAfterPreparationUntilExplicitResume() {
+    @Test fun explicitPauseDuringPreparationIsRespectedUntilResume() {
         val backend = AndroidDlnaAudioBackend(RuntimeEnvironment.getApplication())
         val uri = "https://example.invalid/test.flac"
         ShadowMediaPlayer.addMediaInfo(DataSource.toDataSource(uri), ShadowMediaPlayer.MediaInfo(2_000, 0))
         val states = mutableListOf<DlnaTransportState>()
         backend.onStateChanged = { states.add(it) }
         try {
-            backend.playUri(uri, startPaused = true)
+            backend.play(checkNotNull(DlnaStream.from(uri, "homeassistant.local")))
+            assertTrue(backend.pause())
             shadowOf(Looper.getMainLooper()).idle()
             val player = ReflectionHelpers.getField<MediaPlayer>(backend, "player")
             assertFalse(player.isPlaying)
-            assertEquals(listOf(DlnaTransportState.PAUSED_PLAYBACK), states)
+            assertEquals(listOf(DlnaTransportState.TRANSITIONING, DlnaTransportState.PAUSED_PLAYBACK), states)
             assertTrue(backend.resume())
             assertTrue(player.isPlaying)
             assertEquals(DlnaTransportState.PLAYING, backend.state)
