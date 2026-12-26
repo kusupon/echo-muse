@@ -47,6 +47,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import jp.nuits.echomuse.BuildConfig
 import jp.nuits.echomuse.audio.AndroidMic24kCapture
+import jp.nuits.echomuse.audio.DlnaRenderer
 import jp.nuits.echomuse.audio.EarconPlayer
 import jp.nuits.echomuse.home.HomeAssistant
 import jp.nuits.echomuse.ui.MainActivity
@@ -191,6 +192,9 @@ object EchoMuseRuntime {
     private val soundPlayerLock = Any()
     private var soundPlayer: SoundPlayer? = null
     internal var soundPlayerFactory: () -> SoundPlayer = ::AndroidSoundPlayer
+    private val dlnaLock = Any()
+    private var dlnaRenderer: DlnaRenderer? = null
+    private var dlnaHostActive: Boolean = false
     private var bleServer: AndroidBlePairingServer? = null
     private var pairingCountdownJob: Job? = null
     private val nextControlSessionSeq = AtomicLong(0L)
@@ -230,6 +234,35 @@ object EchoMuseRuntime {
         try {
             (current as? Closeable)?.close()
         } catch (_: Exception) {
+        }
+    }
+
+    internal fun startDlnaIfEnabled() {
+        synchronized(dlnaLock) {
+            dlnaHostActive = true
+            syncDlnaLocked(_state.value.settings.dlnaRenderer)
+        }
+    }
+
+    internal fun stopDlna() {
+        val current = synchronized(dlnaLock) {
+            dlnaHostActive = false
+            dlnaRenderer.also { dlnaRenderer = null }
+        }
+        runCatching { current?.stop() }
+    }
+
+    private fun syncDlnaLocked(enabled: Boolean) {
+        if (!dlnaHostActive) return
+        val ctx = appContext ?: return
+        if (enabled) {
+            if (dlnaRenderer == null) {
+                dlnaRenderer = DlnaRenderer(ctx).also { it.start() }
+            }
+        } else {
+            val old = dlnaRenderer
+            dlnaRenderer = null
+            runCatching { old?.stop() }
         }
     }
 
@@ -394,6 +427,9 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             appContext?.let { next.save(it) }
             _state.update { it.copy(settings = next) }
             if (next.wakeWord != previous.wakeWord) detectorResetRequested.set(true)
+            if (next.dlnaRenderer != previous.dlnaRenderer) {
+                synchronized(dlnaLock) { syncDlnaLocked(next.dlnaRenderer) }
+            }
         }
         return next
     }
@@ -548,6 +584,10 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 
     fun setLayoutSwap(enabled: Boolean) {
         changeSettings { it.copy(layoutSwap = enabled) }
+    }
+
+    fun setDlnaRenderer(enabled: Boolean) {
+        changeSettings { it.copy(dlnaRenderer = enabled) }
     }
 
     fun startBlePairing(timeoutSec: Int = 600) {
@@ -2338,6 +2378,7 @@ class EchoMuseService : Service() {
         startForeground(NOTIFICATION_ID, buildNotification())
         HomeAssistant.start(this)
         EchoMuseRuntime.initialize(this)
+        EchoMuseRuntime.startDlnaIfEnabled()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -2347,6 +2388,7 @@ class EchoMuseService : Service() {
     }
 
     override fun onDestroy() {
+        EchoMuseRuntime.stopDlna()
         HomeAssistant.stop()
         EchoMuseRuntime.closeSoundPlayer()
         super.onDestroy()

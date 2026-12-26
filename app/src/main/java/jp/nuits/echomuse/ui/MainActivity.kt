@@ -331,6 +331,7 @@ class MainActivity : Activity() {
     private lateinit var pairStatus: TextView
     private lateinit var wakeSwitch: android.widget.Switch
     private lateinit var layoutSwapSwitch: android.widget.Switch
+    private lateinit var dlnaSwitch: android.widget.Switch
     private lateinit var modeButtons: Map<ConversationMode, TextView>
     private lateinit var sensitivityButtons: Map<WakeSensitivity, TextView>
 
@@ -1016,6 +1017,7 @@ class MainActivity : Activity() {
             sensitivity.option(name) { EchoMuseRuntime.setWakeSensitivity(level) }
         }
         layoutSwapSwitch = toggle("時計とアバターの自動入れ替え", EchoMuseRuntime::setLayoutSwap)
+        dlnaSwitch = toggle("Echo Show を音楽スピーカーにする（DLNA）", EchoMuseRuntime::setDlnaRenderer)
         val pairing = row("Bluetooth ペアリング")
         pairStatus = label("", 17).apply { setTextColor(settingsSecondary) }
         pairing.addView(pairStatus)
@@ -1376,6 +1378,7 @@ class MainActivity : Activity() {
         settingsNightButton.updateNightButton(st.nightDimEnabled)
         wakeSwitch.isChecked = st.wakeWordEnabled
         layoutSwapSwitch.isChecked = st.settings.layoutSwap
+        dlnaSwitch.isChecked = st.settings.dlnaRenderer
         sensitivityButtons.forEach { (level, button) -> button.selectOption(level == st.wakeSensitivity) }
         modeButtons.forEach { (mode, button) -> button.selectOption(mode == st.settings.mode) }
         tokenStatus.text = if (st.hasSdkToken) "登録済み" else "未登録"

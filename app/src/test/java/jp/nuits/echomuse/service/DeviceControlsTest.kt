@@ -58,6 +58,7 @@ class DeviceControlsTest {
                 "settings.get",
                 "settings.set_night_mode",
                 "settings.set_layout_swap",
+                "settings.set_dlna_renderer",
                 "settings.set_call_mode",
                 "settings.set_wake_word",
                 "settings.set_sensitivity",

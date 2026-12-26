@@ -17,6 +17,7 @@ data class DeviceSettings(
     val wakeWord: Boolean = true,
     val sensitivity: WakeSensitivity = WakeSensitivity.DEFAULT,
     val layoutSwap: Boolean = true,
+    val dlnaRenderer: Boolean = true,
 ) {
     companion object {
         private fun preferences(context: Context) =
@@ -33,6 +34,7 @@ data class DeviceSettings(
                 wakeWord = prefs.getBoolean("wake_word", true),
                 sensitivity = WakeSensitivity.entries.find { it.name == level } ?: WakeSensitivity.DEFAULT,
                 layoutSwap = prefs.getBoolean("layout_swap", true),
+                dlnaRenderer = prefs.getBoolean("dlna_renderer", true),
             )
         }
     }
@@ -45,12 +47,14 @@ data class DeviceSettings(
             .putBoolean("wake_word", wakeWord)
             .putString("sensitivity", sensitivity.name)
             .putBoolean("layout_swap", layoutSwap)
+            .putBoolean("dlna_renderer", dlnaRenderer)
             .apply()
     }
 
     internal fun report(): JSONObject = JSONObject()
         .put("night_mode", nightMode)
         .put("layout_swap", layoutSwap)
+        .put("dlna_renderer", dlnaRenderer)
         .put("call_mode", mode.key)
         .put("wake_word_enabled", wakeWord)
         .put("sensitivity", sensitivity.name.lowercase())
@@ -60,6 +64,7 @@ data class DeviceSettings(
         return when (command) {
             "settings.set_night_mode" -> copy(nightMode = enabled())
             "settings.set_layout_swap" -> copy(layoutSwap = enabled())
+            "settings.set_dlna_renderer" -> copy(dlnaRenderer = enabled())
             "settings.set_wake_word" -> copy(wakeWord = enabled())
             "settings.set_call_mode" -> copy(mode = ConversationMode.entries.find { it.key == args.opt("mode") }
                 ?: invalidSetting("mode must be audio or video"))
