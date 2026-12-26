@@ -660,19 +660,20 @@ class MainActivity : Activity() {
                 intArrayOf(0x000A1536, 0x9E0A1536.toInt(), 0xBB0B1639.toInt()))
         }
         place(shade, 240, 0, 720, 480)
-        homePanel = HomePanel(context, ::showHomeSettings)
+        homePanel = HomePanel(context, ::showHomeSettings, ::openSettings)
         place(homePanel, 0, 0, 960, 480)
         motion = StandbyMotion(homePanel, dashboardImage, shade) { EchoMuseRuntime.state.value.nightDimEnabled }
-        val clock = homePanel.clockColumn
+        val controls = homePanel.clockControls
+        val clockPage = homePanel.clockPage
         val avatar = homePanel.avatarColumn
         clockTextView = label("", 134).apply {
             typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
             letterSpacing = -0.04f
             setOnClickListener { openSettings() }
         }
-        clock.place(clockTextView, 40, 33, 400, 152)
+        clockPage.place(clockTextView, 40, 33, 400, 152)
         dateTextView = label("", 25)
-        clock.place(dateTextView, 47, 184, 386, 42)
+        clockPage.place(dateTextView, 47, 184, 386, 42)
         pinnedNoticeView = label("", 17).apply {
             setShadowLayer(4f, 0f, 1f, Color.BLACK)
             maxLines = 3
@@ -697,9 +698,9 @@ class MainActivity : Activity() {
             }
         }
         nightButton = buildNightButton()
-        clock.place(nightButton, 63, 363, 54, 54)
-        clock.place(talk, 196, 346, 88, 88)
-        clock.place(roundButton(R.drawable.ic_gear, "設定", ::openSettings), 363, 363, 54, 54)
+        controls.place(nightButton, 63, 17, 54, 54)
+        controls.place(talk, 196, 0, 88, 88)
+        controls.place(roundButton(R.drawable.ic_gear, "設定", ::openSettings), 363, 17, 54, 54)
         standbyPortrait = object : FrameLayout(context) {
             private val circle = Path().apply { addCircle(142f, 142f, 142f, Path.Direction.CW) }
 
@@ -757,6 +758,7 @@ class MainActivity : Activity() {
 
     private fun stopDashboard() {
         motion.setActive(false)
+        homePanel.settlePage()
         wallpaperSettings.setVisible(false)
         dashboardJob?.cancel()
         dashboardJob = null
@@ -1096,6 +1098,8 @@ class MainActivity : Activity() {
             clockTextView.text = timeText
             clockTextView.contentDescription = "$timeText、設定を開く"
         }
+        val compactDate = DateTimeFormatter.ofPattern("M/d (E)", Locale.JAPANESE).format(now)
+        homePanel.updateClock("$compactDate $timeText")
         if (dateTextView.text.toString() != dateText) {
             dateTextView.text = dateText
         }

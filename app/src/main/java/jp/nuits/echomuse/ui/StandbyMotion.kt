@@ -38,7 +38,7 @@ internal class StandbyMotion(
         val scale = 1f - .55f * lift
         panel.clockColumn.move(panel.clockColumn.width * progress, -118f * lift, scale, -3f * hop)
         panel.avatarColumn.move(-panel.avatarColumn.width * progress, 118f * lift + 6f * hop, scale, 3f * hop)
-        panel.positionStatus(progress)
+        panel.positionForSwap(progress)
     }
 
     private fun walkDeadline(now: Long) =

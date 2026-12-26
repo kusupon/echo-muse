@@ -354,6 +354,72 @@ class StandbyLayoutTest {
         assertTrue((view("pinnedNoticeView") as TextView).text.contains("本体上部"))
     }
 
+    @Test fun verticalSwipeSwitchesLeftAndRightBottomWhileKeepingAvatarFixed() {
+        render(paired)
+        val panel = view("homePanel") as HomePanel
+        panel.measure(
+            View.MeasureSpec.makeMeasureSpec(960, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(480, View.MeasureSpec.EXACTLY),
+        )
+        panel.layout(0, 0, 960, 480)
+        val portrait = view("standbyPortrait")
+        val initialAvatarTop = portrait.top + portrait.translationY
+
+        val now = java.time.ZonedDateTime.now()
+        val start = now.plusMinutes(20).toOffsetDateTime().toString()
+        val end = now.plusMinutes(60).toOffsetDateTime().toString()
+        val config = jp.nuits.echomuse.home.HomeConfig(
+            "https://ha.example/api/websocket",
+            mapOf(
+                jp.nuits.echomuse.home.Slot.CALENDAR to "calendar.family",
+                jp.nuits.echomuse.home.Slot.WEATHER to "weather.home",
+            ),
+        )
+        panel.render(jp.nuits.echomuse.home.HomeState(
+            config = config,
+            link = jp.nuits.echomuse.home.Link.ONLINE,
+            entities = mapOf(
+                "weather.home" to jp.nuits.echomuse.home.Entity("sunny", temperature = 14.5, temperatureUnit = "°C"),
+            ),
+            events = listOf(jp.nuits.echomuse.home.CalendarEvent("夕食の買い出し", start, end, "スーパー")),
+            eventsLoaded = true,
+            forecast = jp.nuits.echomuse.home.WeatherForecast(16.0, 5.0, 10),
+        ))
+
+        assertEquals(0, panel.currentPage)
+        // Swipe up from mid-screen -> switches to Page 1.
+        val down = MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, 200f, 300f, 0)
+        val move = MotionEvent.obtain(0, 40, MotionEvent.ACTION_MOVE, 200f, 120f, 0)
+        val up = MotionEvent.obtain(0, 80, MotionEvent.ACTION_UP, 200f, 100f, 0)
+        panel.dispatchTouchEvent(down)
+        panel.dispatchTouchEvent(move)
+        panel.dispatchTouchEvent(up)
+        down.recycle(); move.recycle(); up.recycle()
+
+        assertEquals(1, panel.currentPage)
+        assertEquals(initialAvatarTop, portrait.top + portrait.translationY, 0.01f)
+
+        val found = arrayListOf<View>()
+        panel.findViewsWithText(found, "夕食の買い出し", View.FIND_VIEWS_WITH_TEXT)
+        assertEquals(1, found.size)
+        val weatherFound = arrayListOf<View>()
+        panel.findViewsWithText(weatherFound, "14.5°C", View.FIND_VIEWS_WITH_TEXT)
+        assertEquals(1, weatherFound.size)
+        val unwantedHeader = arrayListOf<View>()
+        panel.findViewsWithText(unwantedHeader, "今日の予定", View.FIND_VIEWS_WITH_TEXT)
+        assertTrue(unwantedHeader.isEmpty())
+
+        // Swipe down -> returns to Page 0.
+        val down2 = MotionEvent.obtain(100, 100, MotionEvent.ACTION_DOWN, 200f, 120f, 0)
+        val move2 = MotionEvent.obtain(100, 140, MotionEvent.ACTION_MOVE, 200f, 300f, 0)
+        val up2 = MotionEvent.obtain(100, 180, MotionEvent.ACTION_UP, 200f, 320f, 0)
+        panel.dispatchTouchEvent(down2)
+        panel.dispatchTouchEvent(move2)
+        panel.dispatchTouchEvent(up2)
+        down2.recycle(); move2.recycle(); up2.recycle()
+        assertEquals(0, panel.currentPage)
+    }
+
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun wallpaperResetRequiresConfirmationWithoutCrashing() {
@@ -379,6 +445,30 @@ class StandbyLayoutTest {
         } finally {
             dialog.dismiss()
         }
+    }
+
+    @Test fun allEndedEventsRenderUniformlyWithoutPrimaryHighlight() {
+        val now = java.time.ZonedDateTime.parse("2026-12-25T21:30:00+09:00")
+        val page = CalendarPage(activity, {}, {}, clock = { now })
+        val config = jp.nuits.echomuse.home.HomeConfig(
+            "https://ha.example/api/websocket",
+            mapOf(jp.nuits.echomuse.home.Slot.CALENDAR to "calendar.family"),
+        )
+        page.render(jp.nuits.echomuse.home.HomeState(
+            config = config,
+            link = jp.nuits.echomuse.home.Link.ONLINE,
+            events = listOf(
+                jp.nuits.echomuse.home.CalendarEvent("朝会", "2026-12-25T10:00:00+09:00", "2026-12-25T10:30:00+09:00"),
+                jp.nuits.echomuse.home.CalendarEvent("夕食", "2026-12-25T19:00:00+09:00", "2026-12-25T20:00:00+09:00"),
+            ),
+            eventsLoaded = true,
+        ))
+        val primaryCard = ReflectionHelpers.getField<View>(page, "primaryCard")
+        assertEquals(View.GONE, primaryCard.visibility)
+        val rows = ReflectionHelpers.getField<List<View>>(page, "secondaryRows")
+        assertEquals(View.VISIBLE, rows[0].visibility)
+        assertEquals(View.VISIBLE, rows[1].visibility)
+        assertEquals(View.GONE, rows[2].visibility)
     }
 
     @Test fun callScreenMatchesStandbyAvatarSide() {

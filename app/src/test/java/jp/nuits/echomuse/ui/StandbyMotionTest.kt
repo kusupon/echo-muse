@@ -130,11 +130,27 @@ class StandbyMotionTest {
         assertTrue(panel.isAttachedToWindow)
         val clock = panel.clockColumn
         val avatar = panel.avatarColumn
-        val controls = (0 until avatar.childCount).map { avatar.getChildAt(it) }
+        fun descendants(root: ViewGroup): List<View> = buildList {
+            for (i in 0 until root.childCount) {
+                val child = root.getChildAt(i)
+                add(child)
+                if (child is ViewGroup) addAll(descendants(child))
+            }
+        }
+        fun leftInAvatar(view: View): Int {
+            var x = view.left
+            var parent = view.parent
+            while (parent is View && parent !== avatar) {
+                x += parent.left
+                parent = parent.parent
+            }
+            return x
+        }
+        val controls = descendants(avatar)
         val light = controls.single { it.contentDescription == "照明" }
         val monitor = controls.single { it.contentDescription == "モニターライト" }
-        val status = controls.single { it.contentDescription.toString().startsWith("Home Assistant") }
-        val outerMargin = panel.width - (avatar.x + monitor.right)
+        val status = controls.single { it.contentDescription?.toString()?.startsWith("Home Assistant") == true }
+        val outerMargin = panel.width - (avatar.x + leftInAvatar(monitor) + monitor.width)
         assertEquals(31f, outerMargin)
         fun checkStatusAt(x: Float) {
             assertEquals(x, avatar.x + status.x + status.width / 2)
@@ -166,7 +182,7 @@ class StandbyMotionTest {
         assertEquals(-55f, lake.translationX)
         assertEquals(1f, shade.alpha)
         assertEquals(480f, clock.x)
-        assertEquals(outerMargin, avatar.x + light.left)
+        assertEquals(outerMargin, avatar.x + leftInAvatar(light))
         checkStatusAt(50f)
         assertEquals(1f, clock.scaleX)
         night = true
