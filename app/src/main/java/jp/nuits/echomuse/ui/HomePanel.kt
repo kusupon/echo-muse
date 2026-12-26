@@ -67,11 +67,15 @@ internal class HomePanel(
     private val leftPager = FrameLayout(context).apply { clipChildren = true; clipToPadding = true }
     private val leftTrack = FrameLayout(context)
     private val calendarPage = CalendarPage(context, openHomeSettings, openAppSettings, clock)
+    private val musicPage = MusicPage(context, openHomeSettings, openAppSettings)
     private val rightBottomPager = FrameLayout(context).apply { clipChildren = true; clipToPadding = true }
     private val rightBottomTrack = FrameLayout(context)
     private val lightRow = FrameLayout(context)
+    private val miniMusicPlayer = MiniMusicPlayer(context) { setPage(2, animate = true) }
     private val weatherCard = WeatherCard(context, openHomeSettings)
+    private val volumeCard = VolumeCard(context, openHomeSettings)
     private val pageDots = PageDots(context)
+    private var compactLights = false
     private val indicator = GradientDrawable().apply { shape = GradientDrawable.OVAL }
     private val status = FrameLayout(context).apply {
         place(View(context).apply { background = indicator }, 21, 7, 14, 14)
@@ -100,6 +104,7 @@ internal class HomePanel(
 
         leftTrack.place(clockPage, 0, 0, 480, LEFT_PAGE_HEIGHT)
         leftTrack.place(calendarPage, 0, LEFT_PAGE_HEIGHT, 480, LEFT_PAGE_HEIGHT)
+        leftTrack.place(musicPage, 0, LEFT_PAGE_HEIGHT * 2, 480, LEFT_PAGE_HEIGHT)
         leftPager.place(leftTrack, 0, 0, 480, LEFT_PAGE_HEIGHT * PAGE_COUNT)
         clockColumn.place(leftPager, 0, 0, 480, LEFT_PAGE_HEIGHT)
         clockColumn.place(pageDots, (WIDGET_INSET - 8) / 2, 134, 8, 76)
@@ -108,8 +113,11 @@ internal class HomePanel(
         sensors.forEachIndexed { i, sensor -> clockPage.place(sensor, 15 + 150 * i, 236, 150, 78) }
 
         lights.forEachIndexed { i, light -> lightRow.place(light, 226 * i, 0, 210, RIGHT_BOTTOM_HEIGHT) }
+        miniMusicPlayer.visibility = View.GONE
+        lightRow.place(miniMusicPlayer, 216, 0, 220, RIGHT_BOTTOM_HEIGHT)
         rightBottomTrack.place(lightRow, 0, 0, 436, RIGHT_BOTTOM_HEIGHT)
         rightBottomTrack.place(weatherCard, 0, RIGHT_BOTTOM_HEIGHT, 436, RIGHT_BOTTOM_HEIGHT)
+        rightBottomTrack.place(volumeCard, 0, RIGHT_BOTTOM_HEIGHT * 2, 436, RIGHT_BOTTOM_HEIGHT)
         rightBottomPager.place(rightBottomTrack, 0, 0, 436, RIGHT_BOTTOM_HEIGHT * PAGE_COUNT)
         avatarColumn.place(rightBottomPager, 13, 346, 436, RIGHT_BOTTOM_HEIGHT)
         avatarColumn.place(status, 402, 18, 56, 56)
@@ -119,6 +127,7 @@ internal class HomePanel(
 
     fun updateClock(timeText: String) {
         calendarPage.updateClock(timeText)
+        musicPage.updateClock(timeText)
     }
 
     fun setPage(index: Int, animate: Boolean = true) {
@@ -153,6 +162,10 @@ internal class HomePanel(
         pageProgress = progress
         leftTrack.translationY = -LEFT_PAGE_HEIGHT * progress
         rightBottomTrack.translationY = -RIGHT_BOTTOM_HEIGHT * progress
+        // The pager clips translated pages without changing their Android visibility.
+        miniMusicPlayer.setMarqueeActive(progress == 0f)
+        musicPage.setMarqueeActive(progress == 2f)
+        volumeCard.setMarqueeActive(progress == 2f)
         pageDots.setProgress(progress.coerceIn(0f, MAX_PAGE.toFloat()))
     }
 
@@ -251,6 +264,7 @@ internal class HomePanel(
         // Keep the outer margin equal to the top margin on either side of the screen.
         val offset = (COLUMN_WIDTH - WIDGET_WIDTH - 2 * WIDGET_INSET) * progress
         calendarPage.translationX = offset
+        musicPage.translationX = offset
         // Anchor the shared controls to the widget center, independently of page swipes.
         clockControls.translationX = WIDGET_INSET + WIDGET_WIDTH / 2f + offset - COLUMN_WIDTH / 2f
         // Change sides while invisible so neither indicator crosses the content.
@@ -281,15 +295,34 @@ internal class HomePanel(
                 sensor.render(id?.let(state.entities::get), id != null, state.link, unit)
             }
         }
+        val hasMediaPlayer = state.config?.ids?.containsKey(Slot.MEDIA_PLAYER) == true
+        if (compactLights != hasMediaPlayer) {
+            compactLights = hasMediaPlayer
+            lights.forEachIndexed { i, light ->
+                val lp = light.layoutParams as FrameLayout.LayoutParams
+                if (hasMediaPlayer) {
+                    lp.width = 96
+                    lp.leftMargin = 106 * i
+                } else {
+                    lp.width = 210
+                    lp.leftMargin = 226 * i
+                }
+                light.requestLayout()
+            }
+            miniMusicPlayer.visibility = if (hasMediaPlayer) View.VISIBLE else View.GONE
+        }
         lights.forEach { it.render(state) }
+        miniMusicPlayer.render(state)
         calendarPage.render(state)
         weatherCard.render(state)
+        musicPage.render(state)
+        volumeCard.render(state)
         displayed = state
     }
 
     private companion object {
         const val COLUMN_WIDTH = 480
-        const val PAGE_COUNT = 2
+        const val PAGE_COUNT = 3
         const val MAX_PAGE = PAGE_COUNT - 1
         const val LEFT_PAGE_HEIGHT = 336
         const val RIGHT_BOTTOM_HEIGHT = 88
@@ -309,7 +342,7 @@ private class PageDots(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         val cx = width / 2f
         val gap = 8f
-        val heights = FloatArray(2) { i ->
+        val heights = FloatArray(3) { i ->
             val dist = abs(progress - i).coerceAtMost(1f)
             16f - 10f * dist
         }

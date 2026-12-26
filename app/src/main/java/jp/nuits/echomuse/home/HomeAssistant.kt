@@ -26,7 +26,7 @@ import javax.crypto.spec.GCMParameterSpec
 // The service owns the connection. Activities observe only the non-secret snapshot.
 internal object HomeAssistant {
     val announcements = HomeAnnouncements({ EchoMuseRuntime.inVoiceConversation }, ::playAnnouncement)
-    val client = HomeClient(announcements = announcements)
+    val client = HomeClient(announcements = announcements, holdLocalSkip = { EchoMuseRuntime.holdLocalSkip(it) })
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var loading: Job? = null
     private val lock = Mutex()

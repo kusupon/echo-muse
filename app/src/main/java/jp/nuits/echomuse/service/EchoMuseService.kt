@@ -244,6 +244,10 @@ object EchoMuseRuntime {
         }
     }
 
+    internal fun holdLocalSkip(claim: () -> Boolean) {
+        synchronized(dlnaLock) { dlnaRenderer }?.holdLocalSkip(claim)
+    }
+
     internal fun stopDlna() {
         val current = synchronized(dlnaLock) {
             dlnaHostActive = false

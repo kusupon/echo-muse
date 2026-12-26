@@ -21,6 +21,11 @@ import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import jp.nuits.echomuse.R
+import jp.nuits.echomuse.home.Entity
+import jp.nuits.echomuse.home.HomeConfig
+import jp.nuits.echomuse.home.HomeState
+import jp.nuits.echomuse.home.Link
+import jp.nuits.echomuse.home.Slot
 import jp.nuits.echomuse.service.CallPhase
 import jp.nuits.echomuse.service.ConversationMode
 import jp.nuits.echomuse.service.EchoMuseRuntime
@@ -471,6 +476,81 @@ class StandbyLayoutTest {
         assertEquals(View.GONE, rows[2].visibility)
     }
 
+    @Test fun widgetsAlignWithPortraitAndFitTheirContent() {
+        val panel = view("homePanel") as HomePanel
+        val calendar = ReflectionHelpers.getField<CalendarPage>(panel, "calendarPage")
+        val music = ReflectionHelpers.getField<MusicPage>(panel, "musicPage")
+        val now = java.time.ZonedDateTime.parse("2026-12-25T21:30:00+09:00")
+        ReflectionHelpers.setField(calendar, "clock", { now })
+        val playerId = "media_player.echo"
+        panel.render(HomeState(
+            config = HomeConfig("https://ha.example/api/websocket", mapOf(
+                Slot.CALENDAR to "calendar.family", Slot.MEDIA_PLAYER to playerId,
+            )),
+            link = Link.ONLINE,
+            entities = mapOf(playerId to Entity("playing", mediaTitle = "曲名")),
+            eventsLoaded = true,
+            events = (1..4).map {
+                val start = now.minusHours(it.toLong())
+                jp.nuits.echomuse.home.CalendarEvent("予定$it", start.toString(), start.plusMinutes(30).toString())
+            },
+        ))
+        panel.measure(View.MeasureSpec.makeMeasureSpec(960, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(480, View.MeasureSpec.EXACTLY))
+        panel.layout(0, 0, 960, 480)
+        val portrait = view("standbyPortrait")
+        val dots = ReflectionHelpers.getField<View>(panel, "pageDots")
+        for (page in listOf(calendar, music)) {
+            val frame = ReflectionHelpers.getField<View>(page, "frame")
+            assertEquals(portrait.top, frame.top)
+            assertEquals(portrait.bottom, frame.bottom)
+            assertEquals(frame.top.toFloat(), page.x + frame.left)
+            assertEquals(frame.top / 2f, dots.x + dots.width / 2f)
+            panel.positionForSwap(1f)
+            assertEquals(frame.top.toFloat(), panel.clockColumn.width - page.x - frame.right)
+            assertEquals(frame.top / 2f, panel.clockColumn.width - dots.x - dots.width / 2f)
+            panel.positionForSwap(0f)
+        }
+        val rows = ReflectionHelpers.getField<List<View>>(calendar, "secondaryRows")
+        assertEquals(4, rows.count { it.visibility == View.VISIBLE })
+        assertTrue(rows.last().bottom <= (rows.last().parent as View).height)
+        val cover = ReflectionHelpers.getField<View>(music, "artworkFrame")
+        assertEquals(24, cover.left)
+        assertEquals(cover.left, cover.top)
+        assertEquals(164, cover.width)
+        assertEquals(cover.width, cover.height)
+        val clock = ReflectionHelpers.getField<View>(music, "miniClockView")
+        val info = ReflectionHelpers.getField<ViewGroup>(music, "infoColumn")
+        assertTrue(cover.right < info.left)
+        assertEquals(cover.top, clock.top)
+        assertEquals(clock.bottom, info.top)
+        assertEquals(cover.bottom, info.bottom)
+        val controls = ReflectionHelpers.getField<ViewGroup>(music, "controlsRow")
+        val frame = cover.parent as View
+        assertTrue(cover.bottom < controls.top)
+        assertEquals(3, controls.childCount)
+        val previous = controls.getChildAt(0)
+        val playPause = controls.getChildAt(1)
+        val next = controls.getChildAt(2)
+        assertEquals(frame.width / 2, controls.left + playPause.left + playPause.width / 2)
+        assertEquals(playPause.left - previous.right, next.left - playPause.right)
+        for (button in listOf(previous, playPause, next)) {
+            assertEquals(12, controls.top + button.top - cover.bottom)
+            assertEquals(18, frame.height - controls.top - button.bottom)
+        }
+
+        val mic = view("talk")
+        fun micCenter() = panel.clockControls.x + mic.x + mic.width / 2f
+        for (progress in listOf(0f, 0.5f, 1f)) {
+            panel.positionForSwap(progress)
+            val playCenter = music.x + frame.x + controls.x + playPause.x + playPause.width / 2f
+            for (page in listOf(0, 1, 2, 1, 0)) {
+                panel.setPage(page, animate = false)
+                assertEquals(playCenter, micCenter())
+            }
+        }
+    }
+
     @Test fun callScreenMatchesStandbyAvatarSide() {
         val motion = ReflectionHelpers.getField<StandbyMotion>(activity, "motion")
         val caption = view("captionScrollView")
@@ -501,5 +581,125 @@ class StandbyLayoutTest {
         assertEquals(484, leftOf(bargeIn))
         assertEquals(770, leftOf(hangup))
         assertEquals(764, leftOf(jumpLatest))
+    }
+
+    @Test fun mediaPlayerSplitsLightRowForMiniPlayerAndSupportsThirdPage() {
+        val homePanel = ReflectionHelpers.getField<HomePanel>(activity, "homePanel")
+        val miniPlayer = ReflectionHelpers.getField<View>(homePanel, "miniMusicPlayer")
+        val lights = ReflectionHelpers.getField<List<View>>(homePanel, "lights")
+        val musicPage = ReflectionHelpers.getField<MusicPage>(homePanel, "musicPage")
+
+        // Without media_player: wide 210px light tiles and hidden mini-player.
+        val noMusic = jp.nuits.echomuse.home.HomeState(
+            config = jp.nuits.echomuse.home.HomeConfig(
+                "https://ha.example/api/websocket",
+                mapOf(jp.nuits.echomuse.home.Slot.LIGHT to "light.room"),
+            ),
+            link = jp.nuits.echomuse.home.Link.ONLINE,
+        )
+        homePanel.render(noMusic)
+        assertEquals(View.GONE, miniPlayer.visibility)
+        assertEquals(210, (lights[0].layoutParams as android.widget.FrameLayout.LayoutParams).width)
+        assertEquals(226, (lights[1].layoutParams as android.widget.FrameLayout.LayoutParams).leftMargin)
+
+        // With media_player: compact 96px light tiles and visible mini-player.
+        val withMusic = jp.nuits.echomuse.home.HomeState(
+            config = jp.nuits.echomuse.home.HomeConfig(
+                "https://ha.example/api/websocket",
+                mapOf(
+                    jp.nuits.echomuse.home.Slot.LIGHT to "light.room",
+                    jp.nuits.echomuse.home.Slot.MEDIA_PLAYER to "media_player.echo_muse",
+                ),
+            ),
+            link = jp.nuits.echomuse.home.Link.ONLINE,
+            entities = mapOf(
+                "media_player.echo_muse" to jp.nuits.echomuse.home.Entity(
+                    state = "playing",
+                    friendlyName = "Echo Muse",
+                    mediaTitle = "夜に駆ける",
+                    mediaArtist = "YOASOBI",
+                    mediaAlbum = "THE BOOK",
+                    volumeLevel = 0.45,
+                ),
+            ),
+        )
+        homePanel.render(withMusic)
+        assertEquals(View.VISIBLE, miniPlayer.visibility)
+        assertEquals(96, (lights[0].layoutParams as android.widget.FrameLayout.LayoutParams).width)
+        assertEquals(106, (lights[1].layoutParams as android.widget.FrameLayout.LayoutParams).leftMargin)
+        assertEquals("♪ 夜に駆ける — YOASOBI", ReflectionHelpers.getField<TextView>(miniPlayer, "titleView").text.toString())
+
+        // Tapping mini-player title jumps directly to Page 3 (index 2).
+        ReflectionHelpers.getField<View>(miniPlayer, "titleView").performClick()
+        assertEquals(2, homePanel.currentPage)
+        assertEquals("夜に駆ける", ReflectionHelpers.getField<TextView>(musicPage, "trackTitleView").text.toString())
+        assertEquals("YOASOBI", ReflectionHelpers.getField<TextView>(musicPage, "artistView").text.toString())
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun scrollingIsLimitedToTheVisibleMusicPage() {
+        val host = Robolectric.setupActivity(Activity::class.java)
+        val panel = HomePanel(host) {}
+        host.setContentView(panel)
+        val playerId = "media_player.echo"
+        val media = Entity(
+            state = "playing",
+            mediaTitle = "星降る夜の散歩道 〜海辺の小さな街まで〜",
+            mediaArtist = "東京楽団",
+            mediaAlbum = "夜空をめぐる旅 〜コンサートホールでのライブ録音〜",
+            friendlyName = "Echo Show 5 - リビングルームのミュージックプレイヤー",
+        )
+        val demo = HomeState(
+            config = HomeConfig("https://ha.example/api/websocket", mapOf(Slot.MEDIA_PLAYER to playerId)),
+            link = Link.ONLINE,
+            entities = mapOf(playerId to media),
+        )
+        panel.render(demo)
+        val mini = ReflectionHelpers.getField<View>(panel, "miniMusicPlayer")
+        val full = ReflectionHelpers.getField<View>(panel, "musicPage")
+        val volume = ReflectionHelpers.getField<View>(panel, "volumeCard")
+        val summary = ReflectionHelpers.getField<TextView>(mini, "titleView")
+        val labels = listOf("trackTitleView", "artistView", "albumView").map {
+            ReflectionHelpers.getField<TextView>(full, it)
+        } + ReflectionHelpers.getField<TextView>(volume, "nameView")
+
+        fun scrolling(label: TextView): Boolean {
+            val marquee = ReflectionHelpers.getField<Any?>(label, "mMarquee") ?: return false
+            return !ReflectionHelpers.callInstanceMethod<Boolean>(marquee, "isStopped")
+        }
+
+        val canvas = android.graphics.Canvas(Bitmap.createBitmap(960, 480, Bitmap.Config.ARGB_8888))
+        fun drawPanel() {
+            panel.measure(View.MeasureSpec.makeMeasureSpec(960, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(480, View.MeasureSpec.EXACTLY))
+            panel.layout(0, 0, 960, 480)
+            panel.draw(canvas)
+        }
+
+        drawPanel()
+        assertTrue("Mini player", scrolling(summary))
+        assertTrue(labels.none(::scrolling))
+        panel.setPage(2, animate = false)
+        drawPanel()
+        assertFalse(scrolling(summary))
+        assertEquals(View.GONE, ReflectionHelpers.getField<View>(full, "statusLabel").visibility)
+        for (label in labels) {
+            assertEquals(label.text.toString(), label.layout.getLineWidth(0) > label.width, scrolling(label))
+        }
+        assertTrue(scrolling(labels.first()))
+        assertFalse(scrolling(labels[1]))
+
+        panel.render(demo.copy(entities = mapOf(playerId to media.copy(volumeLevel = 0.5))))
+        assertTrue(scrolling(labels.first()))
+        val titleTop = labels.first().top
+        panel.render(demo.copy(entities = mapOf(playerId to media.copy(state = "paused"))))
+        drawPanel()
+        assertEquals(View.GONE, ReflectionHelpers.getField<View>(full, "statusLabel").visibility)
+        assertEquals(titleTop, labels.first().top)
+        assertEquals("再生", ReflectionHelpers.getField<View>(full, "playPauseBtn").contentDescription)
+        panel.setPage(1, animate = false)
+        assertFalse(scrolling(summary))
+        assertTrue(labels.none(::scrolling))
     }
 }
