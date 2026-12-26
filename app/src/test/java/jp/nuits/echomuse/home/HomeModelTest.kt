@@ -6,6 +6,7 @@ import jp.nuits.echomuse.service.ScreenStage
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import java.time.ZonedDateTime
 
 class HomeModelTest {
     private val ids = mapOf(Slot.TEMPERATURE to "sensor.room", Slot.HUMIDITY to "sensor.humidity")
@@ -44,7 +45,7 @@ class HomeModelTest {
     }
 
     @Test fun onlyTwoIndependentLightsAreShown() {
-        assertEquals(listOf(Slot.LIGHT, Slot.MONITOR_LIGHT), Slot.entries.filterNot { it.sensor })
+        assertEquals(listOf(Slot.LIGHT, Slot.MONITOR_LIGHT), Slot.entries.filter { it.light })
         val config = HomeConfig.parse("https://ha.test", mapOf(
             Slot.LIGHT to "light.room", Slot.MONITOR_LIGHT to "light.monitor"))
         val state = HomeState(config).merge(JSONObject("""
@@ -116,5 +117,86 @@ class HomeModelTest {
         }
         assertEquals(ScreenStage.SETUP, standby.copy(isPaired = false).effectiveStage)
         assertEquals(ScreenStage.STANDBY, standby.copy(suspendedVmId = "vm").effectiveStage)
+    }
+
+    @Test fun calendarAndWeatherSlotsParseAndSelectUpcomingEvents() {
+        assertTrue(Slot.CALENDAR.accepts("calendar.family"))
+        assertFalse(Slot.CALENDAR.accepts("light.family"))
+        assertTrue(Slot.WEATHER.accepts("weather.home"))
+        assertFalse(Slot.WEATHER.accepts("sensor.weather"))
+
+        val config = HomeConfig.parse("https://ha.test", mapOf(
+            Slot.CALENDAR to "calendar.family",
+            Slot.WEATHER to "weather.home",
+        ))
+        val merged = HomeState(config).merge(JSONObject("""
+            {"a":{"weather.home":{"s":"partlycloudy","a":{"temperature":12.4,"temperature_unit":"°C"}}}}
+        """))
+        val weather = merged.entities.getValue("weather.home")
+        assertEquals("partlycloudy", weather.state)
+        assertEquals(12.4, weather.temperature!!, 0.001)
+        assertEquals("°C", weather.temperatureUnit)
+        assertEquals("晴れ時々曇り", weatherLabel(weather.state))
+
+        val rawEvents = parseCalendarEvents(JSONObject("""
+            {"response":{"calendar.family":{"events":[
+                {"start":"2026-12-24T17:00:00+09:00","end":"2026-12-24T18:00:00+09:00","summary":"昨日の予定"},
+                {"start":"2026-12-25T17:00:00+09:00","end":"2026-12-25T18:00:00+09:00","summary":"終了済み"},
+                {"start":"2026-12-25T19:00:00+09:00","end":"2026-12-25T19:45:00+09:00","summary":"夕食の買い出し","location":"スーパー"},
+                {"start":"2026-12-25T21:00:00+09:00","end":"2026-12-25T22:00:00+09:00","summary":"オンライン通話"},
+                {"start":"2026-12-26","end":"2026-12-27","summary":"燃えるゴミの日"}
+            ]}}}
+        """), "calendar.family")
+        val now = ZonedDateTime.parse("2026-12-25T18:40:00+09:00")
+        val upcoming = selectUpcomingEvents(rawEvents, now, limit = 4)
+        assertEquals(4, upcoming.size)
+        assertEquals("夕食の買い出し", upcoming[0].summary)
+        assertEquals("あと20分", upcoming[0].badge)
+        assertEquals("19:00 – 19:45", upcoming[0].timeRange)
+        assertEquals("スーパー", upcoming[0].location)
+        assertTrue(upcoming[0].urgent)
+        assertFalse(upcoming[0].ended)
+        assertEquals("オンライン通話", upcoming[1].summary)
+        assertEquals("21:00", upcoming[1].shortTime)
+        assertFalse(upcoming[1].ended)
+        assertEquals("終了済み", upcoming[2].summary)
+        assertEquals("終了", upcoming[2].badge)
+        assertTrue(upcoming[2].ended)
+        assertEquals("燃えるゴミの日", upcoming[3].summary)
+        assertEquals("明日", upcoming[3].shortTime)
+        assertFalse(upcoming[3].ended)
+
+        val forecast = parseDailyForecast(JSONObject("""
+            {"response":{"weather.home":{"forecast":[{"temperature":14.2,"templow":3.0,"precipitation_probability":20}]}}}
+        """), "weather.home")
+        assertEquals(WeatherForecast(14.2, 3.0, 20), forecast)
+    }
+
+    @Test fun multipleCalendarsAreMergedSortedAndDeduplicated() {
+        assertTrue(Slot.CALENDAR.accepts("calendar.personal, calendar.work"))
+        assertFalse(Slot.CALENDAR.accepts("calendar.personal, light.room"))
+        val config = HomeConfig.parse("https://ha.test", mapOf(
+            Slot.CALENDAR to " calendar.personal , calendar.work , calendar.personal ",
+            Slot.WEATHER to "weather.home",
+        ))
+        assertEquals(listOf("calendar.personal", "calendar.work"), config.calendarIds())
+        assertEquals(listOf("calendar.personal", "calendar.work", "weather.home"), config.allEntityIds())
+        assertEquals(config, HomeConfig.fromJson(JSONObject(config.toJson().toString())))
+
+        val merged = parseCalendarEvents(JSONObject("""
+            {"response":{
+                "calendar.personal":{"events":[
+                    {"start":"2026-12-25T20:00:00+09:00","end":"2026-12-25T21:00:00+09:00","summary":"家族の夕食"},
+                    {"start":"2026-12-25T19:00:00+09:00","end":"2026-12-25T19:30:00+09:00","summary":"共有ミーティング"}
+                ]},
+                "calendar.work":{"events":[
+                    {"start":"2026-12-25T19:00:00+09:00","end":"2026-12-25T19:30:00+09:00","summary":"共有ミーティング"},
+                    {"start":"2026-12-25T19:30:00+09:00","end":"2026-12-25T20:00:00+09:00","summary":"リリース確認"}
+                ]}
+            }}
+        """), config.calendarIds())
+        val now = ZonedDateTime.parse("2026-12-25T18:40:00+09:00")
+        val upcoming = selectUpcomingEvents(merged, now, limit = 3)
+        assertEquals(listOf("共有ミーティング", "リリース確認", "家族の夕食"), upcoming.map { it.summary })
     }
 }

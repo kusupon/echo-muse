@@ -26,6 +26,7 @@ import jp.nuits.echomuse.home.HomeAssistant
 import jp.nuits.echomuse.home.HomeConfig
 import jp.nuits.echomuse.home.Link
 import jp.nuits.echomuse.home.Slot
+import jp.nuits.echomuse.home.splitCalendarIds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -215,7 +216,7 @@ internal fun Activity.homeSettings(
             if (!dialog.isShowing) return@launch
             options = result
             refresh.text = "一覧を更新"
-            message.text = if (result.isEmpty()) "選択できる機器がありません。" else "${result.size}件の候補を取得しました。"
+            message.text = if (result.isEmpty()) "選択できる機器がありません。" else ""
             then(result)
         }
     }
@@ -227,34 +228,46 @@ internal fun Activity.homeSettings(
             contentDescription = "${slot.title}のエンティティを選択"
             setOnClickListener {
                 fun open(items: List<EntityOption>) {
-                    showPicker(entityPicker(slot, items, field.text.toString().trim()) { field.setText(it) })
+                    if (slot.calendar) {
+                        val currentIds = splitCalendarIds(field.text.toString())
+                        showPicker(multiEntityPicker(slot, items, currentIds) { chosen ->
+                            field.setText(chosen.joinToString(","))
+                        })
+                    } else {
+                        showPicker(entityPicker(slot, items, field.text.toString().trim()) { field.setText(it) })
+                    }
                 }
                 options?.let(::open) ?: fetch(::open)
             }
         }
-        fun display(): String = if (slot.sensor) {
-            "単位  " + (units[slot]?.ifEmpty { "非表示" } ?: "自動")
-        } else {
-            (icons[slot] ?: slot.defaultIcon).title + "  ›"
-        }
-        val style = choice(display()).apply {
-            contentDescription = slot.title + if (slot.sensor) "の単位を変更" else "のアイコンを変更"
-            setOnClickListener {
-                if (slot.sensor) {
-                    showPicker(unitPicker(slot, units[slot]) { unit ->
-                        if (unit == null) units.remove(slot) else units[slot] = unit
-                        text = display()
-                    })
-                } else {
-                    showPicker(iconPicker(slot, icons[slot] ?: slot.defaultIcon) { icon ->
-                        icons[slot] = icon
-                        text = display()
-                    })
+        line.addView(select, LinearLayout.LayoutParams(92, 48).apply { marginStart = 14 })
+        if (slot.sensor || slot.light) {
+            fun display(): String = if (slot.sensor) {
+                "単位  " + (units[slot]?.ifEmpty { "非表示" } ?: "自動")
+            } else {
+                (icons[slot] ?: slot.defaultIcon).title + "  ›"
+            }
+            val style = choice(display()).apply {
+                contentDescription = slot.title + if (slot.sensor) "の単位を変更" else "のアイコンを変更"
+                setOnClickListener {
+                    if (slot.sensor) {
+                        showPicker(unitPicker(slot, units[slot]) { unit ->
+                            if (unit == null) units.remove(slot) else units[slot] = unit
+                            text = display()
+                        })
+                    } else {
+                        showPicker(iconPicker(slot, icons[slot] ?: slot.defaultIcon) { icon ->
+                            icons[slot] = icon
+                            text = display()
+                        })
+                    }
                 }
             }
+            line.addView(style, LinearLayout.LayoutParams(178, 48).apply { marginStart = 14 })
+        } else {
+            // Keep the Select button aligned with sensor and light rows.
+            line.addView(View(this), LinearLayout.LayoutParams(178, 1).apply { marginStart = 14 })
         }
-        line.addView(select, LinearLayout.LayoutParams(92, 48).apply { marginStart = 14 })
-        line.addView(style, LinearLayout.LayoutParams(178, 48).apply { marginStart = 14 })
         field
     }
 

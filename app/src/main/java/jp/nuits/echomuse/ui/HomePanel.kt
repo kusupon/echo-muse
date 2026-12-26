@@ -36,7 +36,7 @@ internal class HomePanel(context: Context, openSettings: () -> Unit) : FrameLayo
         setOnClickListener { openSettings() }
     }
     private val sensors = Slot.entries.filter { it.sensor }.map { Sensor(context, it) }
-    private val lights = Slot.entries.filterNot { it.sensor }.map { LightButton(context, it) }
+    private val lights = Slot.entries.filter { it.light }.map { LightButton(context, it) }
     private var displayed: HomeState? = null
 
     init {

@@ -259,4 +259,73 @@ class HomeClientTest {
         client.stop()
         assertEquals(HomeState(), client.state.value)
     }
+
+    @Test fun fetchesCalendarEventsAndDailyWeatherForecastOnConnect() {
+        val now = java.time.ZonedDateTime.parse("2026-12-25T18:40:00+09:00")
+        client = HomeClient(retryMs = 50, commandTimeoutMs = 1_000, clock = { now })
+        enqueue()
+        val config = HomeConfig(
+            server.url("/api/websocket").toString(),
+            mapOf(Slot.CALENDAR to "calendar.family", Slot.WEATHER to "weather.home"),
+        )
+        client.start(config, "test-only")
+        val socket = checkNotNull(sockets.poll(5, TimeUnit.SECONDS))
+        assertEquals("test-only", message().getString("access_token"))
+        socket.send("""{"type":"auth_ok"}""")
+
+        val sub = message()
+        assertEquals("subscribe_entities", sub.getString("type"))
+        val calReq = message()
+        assertEquals("calendar", calReq.getString("domain"))
+        assertEquals("get_events", calReq.getString("service"))
+        assertTrue(calReq.getBoolean("return_response"))
+        val weatherReq = message()
+        assertEquals("weather", weatherReq.getString("domain"))
+        assertEquals("get_forecasts", weatherReq.getString("service"))
+        assertTrue(weatherReq.getBoolean("return_response"))
+
+        socket.send("""{"type":"result","id":1,"success":true}""")
+        socket.send("""{"type":"event","id":1,"event":{"a":{"weather.home":{"s":"sunny","a":{"temperature":15,"temperature_unit":"°C"}},"calendar.family":{"s":"off"}}}}""")
+        socket.send("""{"type":"result","id":${calReq.getInt("id")},"success":true,"result":{"response":{"calendar.family":{"events":[{"start":"2026-12-25T19:00:00+09:00","end":"2026-12-25T20:00:00+09:00","summary":"買い物"}]}}}}""")
+        socket.send("""{"type":"result","id":${weatherReq.getInt("id")},"success":true,"result":{"response":{"weather.home":{"forecast":[{"temperature":16,"templow":5,"precipitation_probability":10}]}}}}""")
+
+        val ready = awaitState { it.eventsLoaded && it.forecast != null && it.entities["weather.home"]?.temperature == 15.0 }
+        assertEquals(1, ready.events.size)
+        assertEquals("買い物", ready.events[0].summary)
+        assertEquals(WeatherForecast(16.0, 5.0, 10), ready.forecast)
+    }
+
+    @Test fun fetchesMultipleCalendarsInOneServiceCallAndMergesEvents() {
+        val now = java.time.ZonedDateTime.parse("2026-12-25T18:40:00+09:00")
+        client = HomeClient(retryMs = 50, commandTimeoutMs = 1_000, clock = { now })
+        enqueue()
+        val config = HomeConfig(
+            server.url("/api/websocket").toString(),
+            mapOf(Slot.CALENDAR to "calendar.personal,calendar.work"),
+        )
+        client.start(config, "test-only")
+        val socket = checkNotNull(sockets.poll(5, TimeUnit.SECONDS))
+        assertEquals("test-only", message().getString("access_token"))
+        socket.send("""{"type":"auth_ok"}""")
+
+        val sub = message()
+        assertEquals("""["calendar.personal","calendar.work"]""", sub.getJSONArray("entity_ids").toString())
+        val calReq = message()
+        assertEquals("calendar", calReq.getString("domain"))
+        assertEquals("get_events", calReq.getString("service"))
+        assertEquals(
+            """["calendar.personal","calendar.work"]""",
+            calReq.getJSONObject("target").getJSONArray("entity_id").toString(),
+        )
+
+        socket.send("""{"type":"result","id":1,"success":true}""")
+        socket.send("""{"type":"event","id":1,"event":{"a":{"calendar.personal":{"s":"off"},"calendar.work":{"s":"off"}}}}""")
+        socket.send("""{"type":"result","id":${calReq.getInt("id")},"success":true,"result":{"response":{
+            "calendar.personal":{"events":[{"start":"2026-12-25T20:00:00+09:00","end":"2026-12-25T21:00:00+09:00","summary":"個人予定"}]},
+            "calendar.work":{"events":[{"start":"2026-12-25T19:00:00+09:00","end":"2026-12-25T19:30:00+09:00","summary":"仕事予定"}]}
+        }}}""")
+
+        val ready = awaitState { it.eventsLoaded }
+        assertEquals(setOf("個人予定", "仕事予定"), ready.events.map { it.summary }.toSet())
+    }
 }

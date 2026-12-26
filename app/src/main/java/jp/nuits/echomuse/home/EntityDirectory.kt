@@ -26,6 +26,9 @@ internal data class EntityOption(
         Slot.TEMPERATURE -> deviceClass == "temperature" || unit == "°C" || unit == "°F" || unit == "K"
         Slot.HUMIDITY -> deviceClass == "humidity"
         Slot.CO2 -> deviceClass == "carbon_dioxide" || id.contains("co2")
+        Slot.CALENDAR -> id.startsWith("calendar.")
+        Slot.WEATHER -> id.startsWith("weather.")
+        Slot.MEDIA_PLAYER -> id.startsWith("media_player.")
         else -> id.startsWith("light.")
     }
 }
@@ -98,7 +101,7 @@ internal fun readEntities(source: Reader): List<EntityOption> {
                 }
             }
             reader.endObject()
-            if (Slot.TEMPERATURE.accepts(id) || Slot.LIGHT.accepts(id)) {
+            if (Slot.entries.any { it.accepts(id) }) {
                 options.add(EntityOption(id, name.ifBlank { id }, unit, deviceClass))
             }
         }

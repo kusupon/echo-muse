@@ -5,6 +5,7 @@ import jp.nuits.echomuse.home.ButtonIcon
 import jp.nuits.echomuse.home.HomeAssistant
 import jp.nuits.echomuse.home.HomeConfig
 import jp.nuits.echomuse.home.Slot
+import jp.nuits.echomuse.home.splitCalendarIds
 import jp.nuits.echomuse.home.unitChoices
 import jp.nuits.echomuse.ui.MAX_WALLPAPERS
 import jp.nuits.echomuse.ui.WallpaperAlbum
@@ -40,7 +41,7 @@ internal class SettingsCommands(
         fun text(description: String) = Parameter(JsonType.STRING, description)
         val enabled = "enabled" to Parameter(JsonType.BOOLEAN, "True for on, false for off.")
         val interval = "interval_minutes" to Parameter(JsonType.INTEGER, "Minutes: ${wallpaperIntervals.joinToString()}.")
-        val slot = "slot" to text("temperature, humidity, co2, light or monitor_light.")
+        val slot = "slot" to text("temperature, humidity, co2, light, monitor_light, calendar, weather or media_player.")
         return listOf(
             command("settings.get", "Read media volume, screen brightness, night mode, layout swapping, next call mode, Hey Muse settings and wallpaper type."),
             command("settings.set_night_mode", "Dim the screen outside calls.", enabled),
@@ -60,7 +61,7 @@ internal class SettingsCommands(
             command("wallpaper.reset", "Clear all wallpapers and restore the built-in lake."),
             command("dashboard.get", "Read dashboard entity IDs, sensor display units and light button icons."),
             command("dashboard.set_entity", "Assign a Home Assistant entity to a display slot. Does not operate it.",
-                slot, "entity_id" to text("Full sensor.*, light.* or switch.* ID. Empty clears a slot.")),
+                slot, "entity_id" to text("Full sensor.*, light.*, switch.*, weather.*, media_player.*, or comma-separated calendar.* IDs. Empty clears a slot.")),
             command("dashboard.set_icon", "Change a light or monitor_light button icon.",
                 slot, "icon" to text("bulb, monitor, desk, ceiling, plug or power.")),
             command("dashboard.set_unit", "Change a sensor display unit. Presets convert values, custom labels do not.",
@@ -162,7 +163,7 @@ internal fun dashboardReport(config: HomeConfig?): JSONObject {
     for (slot in Slot.entries) {
         val item = JSONObject().put("entity_id", config.ids[slot].orEmpty())
         if (slot.sensor) item.put("unit", config.units[slot]?.ifEmpty { "hidden" } ?: "auto")
-        else item.put("icon", (config.icons[slot] ?: slot.defaultIcon).name.lowercase())
+        else if (slot.light) item.put("icon", (config.icons[slot] ?: slot.defaultIcon).name.lowercase())
         reply.put(slot.name.lowercase(), item)
     }
     return reply
@@ -173,14 +174,15 @@ internal fun HomeConfig.changeDisplay(name: String, args: JSONObject): HomeConfi
     val slot = Slot.entries.find { it.name.lowercase() == key } ?: invalidSetting("Unknown dashboard slot")
     return when (name) {
         "dashboard.set_entity" -> {
-            val id = args.string("entity_id").trim()
-            if (id.isNotEmpty() && (id.length > 255 || !slot.accepts(id))) invalidSetting("Invalid entity for $key")
+            val raw = args.string("entity_id").trim()
+            val id = if (slot.calendar) splitCalendarIds(raw).joinToString(",") else raw
+            if (raw.isNotEmpty() && (id.length > 512 || !slot.accepts(id))) invalidSetting("Invalid entity for $key")
             val next = if (id.isEmpty()) ids - slot else ids + (slot to id)
             if (next.isEmpty()) invalidSetting("Keep at least one entity")
             copy(ids = next)
         }
         "dashboard.set_icon" -> {
-            if (slot.sensor) invalidSetting("Only light buttons have icons")
+            if (!slot.light) invalidSetting("Only light buttons have icons")
             val value = args.string("icon")
             val icon = ButtonIcon.entries.find { it.name.lowercase() == value } ?: invalidSetting("Unknown icon")
             copy(icons = icons + (slot to icon))

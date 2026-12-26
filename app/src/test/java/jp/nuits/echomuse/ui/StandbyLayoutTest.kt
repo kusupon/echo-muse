@@ -257,12 +257,13 @@ class StandbyLayoutTest {
                 assertTrue(position[1] + save.height <= 480 - keyboardHeight)
             }
             layout(0)
-            assertEquals(7, form.childCount)
-            assertTrue(form.height in 1..scroll.height)
+            assertEquals(10, form.childCount)
+            val fullHeight = scroll.height
+            assertTrue(fullHeight > 0 && form.height > 0)
             layout(279)
-            assertTrue(scroll.height in 1 until form.height)
+            assertTrue(scroll.height in 1 until fullHeight)
             layout(0)
-            assertTrue(form.height <= scroll.height)
+            assertEquals(fullHeight, scroll.height)
         } finally {
             dialog.dismiss()
         }

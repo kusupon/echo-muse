@@ -105,6 +105,88 @@ internal fun Activity.entityPicker(
     return dialog
 }
 
+internal fun Activity.multiEntityPicker(
+    slot: Slot, options: List<EntityOption>, selected: List<String>, choose: (List<String>) -> Unit,
+): AlertDialog {
+    val chosen = linkedSetOf<String>().apply { addAll(selected) }
+    val candidates = options.filter { slot.accepts(it.id) }
+        .sortedByDescending { if (it.id in chosen) 2 else if (it.preferred(slot)) 1 else 0 }
+    var results = candidates
+    val search = EditText(this).apply {
+        hint = "カレンダー名またはエンティティIDで検索"
+        styleInput()
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+    }
+    val body = column().apply { isFocusableInTouchMode = true }
+    val empty = formLabel("該当するカレンダーがありません。", 19)
+    val adapter = object : BaseAdapter() {
+        override fun getCount() = results.size
+        override fun getItem(position: Int) = results[position]
+        override fun getItemId(position: Int) = position.toLong()
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val row = convertView as? LinearLayout ?: LinearLayout(parent.context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, 7, 0, 7)
+                minimumHeight = 56
+                addView(context.formLabel("", 19).apply { maxLines = 1 }, -1, 30)
+                addView(context.formLabel("", 15).apply {
+                    maxLines = 1
+                    setTextColor(settingsSecondary)
+                }, -1, 24)
+            }
+            val option = getItem(position)
+            val active = option.id in chosen
+            val title = row.getChildAt(0) as TextView
+            title.text = (if (active) "✓  " else "○  ") + option.name
+            title.setTextColor(if (active) mint else Color.WHITE)
+            val identifier = row.getChildAt(1) as TextView
+            identifier.text = option.id
+            identifier.visibility = if (option.name == option.id) View.GONE else View.VISIBLE
+            return row
+        }
+    }
+    val list = ListView(this).apply {
+        this.adapter = adapter
+        emptyView = empty
+        divider = ColorDrawable(settingsRule)
+        dividerHeight = 1
+    }
+    body.addView(search, -1, 56)
+    body.addView(View(this).apply { setBackgroundColor(settingsRule) }, -1, 1)
+    body.addView(empty, -1, 56)
+    body.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
+    val reset = choice("すべて解除")
+    val apply = choice("決定", true)
+    fun updateButtons() {
+        reset.visibility = if (chosen.isEmpty()) View.GONE else View.VISIBLE
+        apply.text = if (chosen.isEmpty()) "決定" else "決定（${chosen.size}）"
+    }
+    updateButtons()
+    val dialog = settingsDialog("${slot.title}を選択（複数可）", body, null, reset, apply)
+    reset.setOnClickListener {
+        chosen.clear()
+        updateButtons()
+        adapter.notifyDataSetChanged()
+    }
+    apply.setOnClickListener {
+        choose(chosen.toList())
+        dialog.dismiss()
+    }
+    search.onEdit {
+        val query = search.text.toString().trim()
+        results = if (query.isEmpty()) candidates else candidates.filter { it.matches(query) }
+        adapter.notifyDataSetChanged()
+        list.setSelection(0)
+    }
+    list.setOnItemClickListener { _, _, position, _ ->
+        val id = results[position].id
+        if (!chosen.add(id)) chosen.remove(id)
+        updateButtons()
+        adapter.notifyDataSetChanged()
+    }
+    return dialog
+}
+
 internal fun Activity.iconPicker(slot: Slot, selected: ButtonIcon, choose: (ButtonIcon) -> Unit): AlertDialog {
     val body = column()
     val dialog = settingsDialog("${slot.title}のアイコン", ScrollView(this).apply { addView(body) })

@@ -344,7 +344,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 - Supports realtime voice (audio) and video (video). Use settings.set_call_mode to select the next conversation mode.
 - Supports `echomuse.health` to inspect `sdk_version`, uptime, memory, and wake-word status.
 - Use settings.get and settings.set_* for persistent device preferences. Night mode dims the display outside calls. Changing call mode affects the next call. Disabling Hey Muse leaves tap-to-talk available.
-- Use dashboard.get and dashboard.set_* to configure displayed entities, icons and units. These commands do not control appliances. Never request tokens or change pairing. Ask for the exact entity ID if unknown.
+- Use dashboard.get and dashboard.set_* to configure displayed entities, icons and units (including media_player). These commands do not control appliances. Never request tokens or change pairing. Ask for the exact entity ID if unknown.
 - Save attached photos under workspace/ on this VM (JPEG, PNG or WebP, each up to 1 MiB). Use wallpaper.set for one photo, wallpaper.set_slideshow for 2-6 photos in order, wallpaper.set_interval to adjust timing only, or wallpaper.reset to clear all photos. Only report success after the command succeeds.
 - Supports `display.card` to pin or clear a short reminder or status note on the ambient clock screen.
 - Supports `sound.play` to play an MP3 file stored on this VM (up to 512 KiB and 30 seconds).
