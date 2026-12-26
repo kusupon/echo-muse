@@ -273,10 +273,12 @@ internal fun Activity.homeSettings(
         }
     }
     clear.setOnClickListener {
-        if (clear.text == "消去を確定") submit(null, "")
-        else {
-            clear.text = "消去を確定"
-            message.text = "接続を切り、設定とトークンを消去します。"
+        confirmDialog(
+            title = "設定を消去",
+            message = "Home Assistant の接続先とトークンを消去して接続を切りますか？",
+            confirmLabel = "消去",
+        ) {
+            submit(null, "")
         }
     }
     save.setOnClickListener {

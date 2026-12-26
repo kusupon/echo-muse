@@ -948,29 +948,39 @@ class MainActivity : Activity() {
         setBackgroundColor(settingsBackground)
         visibility = View.GONE
         isClickable = true
-        place(settingsTitle("設定"), 40, settingsTop, 62, 54)
-        place(label("壁紙  ›", 20, true).apply {
-            setTextColor(mint)
-            background = roundedBg(0x12FFFFFF, 24f)
-            setOnClickListener { wallpaperSettings.show() }
-        }, 364, settingsTop, 134, 48)
+        place(settingsTitle("設定"), 40, settingsTop, 200, 54)
         settingsNightButton = buildNightButton()
-        place(settingsNightButton, 522, settingsTop, 54, 54)
-        place(label("Home Assistant  ›", 20, true).apply {
-            setTextColor(mint)
-            background = roundedBg(0x12FFFFFF, 24f)
-            setOnClickListener { showHomeSettings() }
-        }, 600, settingsTop, 237, 48)
+        place(settingsNightButton, 796, settingsTop, 54, 54)
         place(roundButton(R.drawable.ic_close, "閉じる", ::closeSettings), 866, settingsTop, 54, 54)
-        val rowHeight = 63
-        var nextRow = 82
+
+        val list = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(40, 0, 40, 12)
+            dividerDrawable = GradientDrawable().apply {
+                setColor(settingsRule)
+                setSize(1, 1)
+            }
+            showDividers = LinearLayout.SHOW_DIVIDER_MIDDLE
+        }
+        val scroll = ScrollView(context).apply { addView(list, MATCH_PARENT, WRAP_CONTENT) }
+        place(scroll, 0, 82, 960, 398)
+
+        val rowHeight = 62
         fun row(title: String): LinearLayout {
             val line = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
-            line.addView(label(title, 22).apply { gravity = Gravity.CENTER_VERTICAL }, LinearLayout.LayoutParams(0, rowHeight, 1f))
-            place(line, 40, nextRow, 880, rowHeight)
-            if (nextRow > 82) place(View(context).apply { setBackgroundColor(settingsRule) }, 40, nextRow, 880, 1)
-            nextRow += rowHeight
+            line.addView(label(title, 22).apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL },
+                LinearLayout.LayoutParams(0, rowHeight, 1f))
+            list.addView(line, MATCH_PARENT, rowHeight)
             return line
+        }
+        fun linkRow(title: String, action: () -> Unit) {
+            val line = row(title).apply { setOnClickListener { action() } }
+            (line.getChildAt(0) as TextView).setOnClickListener { action() }
+            line.addView(label("›", 28, true).apply {
+                setTextColor(settingsSecondary)
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                setPadding(16, 0, 6, 0)
+            }, 48, rowHeight)
         }
         fun LinearLayout.option(name: String, action: () -> Unit): TextView {
             val button = choice(name).apply {
@@ -980,6 +990,8 @@ class MainActivity : Activity() {
             addView(button, LinearLayout.LayoutParams(WRAP_CONTENT, 48).apply { marginStart = 14 })
             return button
         }
+        linkRow("壁紙") { wallpaperSettings.show() }
+        linkRow("Home Assistant") { showHomeSettings() }
         val modes = row("会話モード")
         modeButtons = ConversationMode.entries.associateWith { mode ->
             modes.option(mode.label) { EchoMuseRuntime.setConversationMode(mode) }
@@ -1006,8 +1018,14 @@ class MainActivity : Activity() {
         pairStatus = label("", 17).apply { setTextColor(settingsSecondary) }
         pairing.addView(pairStatus)
         pairing.option("再ペアリング") {
-            closeSettings()
-            EchoMuseRuntime.openSetupStep(2)
+            confirmDialog(
+                title = "再ペアリング",
+                message = "Bluetooth のペアリングをやり直しますか？",
+                confirmLabel = "再ペアリング",
+            ) {
+                closeSettings()
+                EchoMuseRuntime.openSetupStep(2)
+            }
         }
         val token = row("SDKトークン")
         tokenStatus = label("", 17).apply { setTextColor(settingsSecondary) }

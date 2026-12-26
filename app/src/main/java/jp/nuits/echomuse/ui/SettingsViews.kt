@@ -1,5 +1,7 @@
 package jp.nuits.echomuse.ui
 
+import android.app.Activity
+import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Rect
@@ -75,3 +77,19 @@ internal fun TextView.selectOption(selected: Boolean) {
     setTextColor(if (selected) ink else Color.WHITE)
     background = if (selected) roundedBg(mint, 24f) else roundedBg(0x12FFFFFF, 24f, 0x2BFFFFFF, 1)
 }
+
+internal fun Activity.confirmDialog(
+    title: String,
+    message: String,
+    confirmLabel: String,
+    onConfirm: () -> Unit,
+): AlertDialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+    .setTitle(title)
+    .setMessage(message)
+    .setNegativeButton("キャンセル", null)
+    .setPositiveButton(confirmLabel) { _, _ -> onConfirm() }
+    .create().also { dialog ->
+        // Call show() first so AlertDialog finishes requestFeature() before touching insetsController.
+        dialog.show()
+        dialog.window?.applyImmersiveFullscreen()
+    }

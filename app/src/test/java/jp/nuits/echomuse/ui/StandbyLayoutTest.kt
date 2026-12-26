@@ -118,8 +118,9 @@ class StandbyLayoutTest {
         render(paired)
         ReflectionHelpers.callInstanceMethod<Unit>(activity, "openSettings")
         val settings = view("settingsOverlay") as ViewGroup
-        val button = (0 until settings.childCount).map { settings.getChildAt(it) }
-            .filterIsInstance<TextView>().single { it.text.startsWith("壁紙") }
+        val matches = arrayListOf<View>()
+        settings.findViewsWithText(matches, "壁紙", View.FIND_VIEWS_WITH_TEXT)
+        val button = matches.filterIsInstance<TextView>().single { it.text == "壁紙" }
         button.performClick()
         return ShadowAlertDialog.getLatestAlertDialog()
     }
@@ -350,6 +351,33 @@ class StandbyLayoutTest {
         assertFalse(portrait.isEnabled)
         assertFalse(view("talk").isEnabled)
         assertTrue((view("pinnedNoticeView") as TextView).text.contains("本体上部"))
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun wallpaperResetRequiresConfirmationWithoutCrashing() {
+        val store = WallpaperStore.shared(activity.filesDir)
+        val photo = store.stage(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888))
+        store.commit(store.snapshot(), listOf(photo), 30)
+        val dialog = openWallpapers()
+        try {
+            val reset = dialog.action("標準に戻す")
+            assertTrue(reset.isEnabled)
+            reset.performClick()
+            val confirm = ShadowAlertDialog.getLatestAlertDialog()
+            assertNotSame(dialog, confirm)
+            assertTrue(confirm.isShowing)
+            confirm.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(dialog.action("標準に戻す").isEnabled)
+            reset.performClick()
+            val confirm2 = ShadowAlertDialog.getLatestAlertDialog()
+            confirm2.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(dialog.action("標準に戻す").isEnabled)
+        } finally {
+            dialog.dismiss()
+        }
     }
 
     @Test fun callScreenMatchesStandbyAvatarSide() {

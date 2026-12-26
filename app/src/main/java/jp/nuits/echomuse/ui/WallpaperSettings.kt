@@ -109,9 +109,15 @@ internal class WallpaperSettings(
         private var saving: Job? = null
         private val count = activity.formLabel("", 18).apply { setTextColor(settingsSecondary) }
         private val reset = activity.roundButton(R.drawable.ic_restore, "標準に戻す") {
-            files.clear()
-            selected = 0
-            reload()
+            activity.confirmDialog(
+                title = "壁紙をリセット",
+                message = "登録した壁紙をすべて外して、標準の湖の画像に戻しますか？",
+                confirmLabel = "リセット",
+            ) {
+                files.clear()
+                selected = 0
+                reload()
+            }
         }
         private val pick = activity.roundButton(R.drawable.ic_add_photo, "写真を選ぶ", ::pickPhotos)
         private val save = activity.roundButton(R.drawable.ic_check, "保存", ::saveChanges).apply {
