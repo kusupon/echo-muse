@@ -54,6 +54,14 @@ internal object HomeAssistant {
         client.stop()
     }
 
+    fun onVoiceCallStarted(pauseLocalDlna: () -> Boolean = { false }) {
+        client.pauseForVoiceCall(pauseLocalDlna)
+    }
+
+    fun onVoiceCallEnded(resumeLocalDlna: () -> Unit = {}) {
+        client.resumeAfterVoiceCall(resumeLocalDlna)
+    }
+
     suspend fun listEntities(address: String, input: String): List<EntityOption> {
         val endpoint = HomeConfig.endpoint(address)
         val token = input.ifBlank {

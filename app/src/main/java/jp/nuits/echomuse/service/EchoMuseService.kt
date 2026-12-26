@@ -381,6 +381,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 - Save attached photos under workspace/ on this VM (JPEG, PNG or WebP, each up to 1 MiB). Use wallpaper.set for one photo, wallpaper.set_slideshow for 2-6 photos in order, wallpaper.set_interval to adjust timing only, or wallpaper.reset to clear all photos. Only report success after the command succeeds.
 - Supports `display.card` to pin or clear a short reminder or status note on the ambient clock screen.
 - Supports `sound.play` to play an MP3 file stored on this VM (up to 512 KiB and 30 seconds).
+- Use `music.play`, `music.search`, `music.pause`, `music.resume`, `music.next`, `music.previous`, `music.stop`, and `music.now_playing` to play and control Apple Music or other music via Home Assistant Music Assistant on the configured Echo Show / media_player. Prefer `music.*` over `media.*` for music requests when a Home Assistant media_player is configured.
 - Use `audio.set_volume` for media volume and `display.set_brightness` for system brightness. Both take an integer percent (0-100).
 - Use `media.play`, `media.pause`, `media.next`, `media.previous`, and `media.now_playing` for the active Android media player. Use pause for stop requests. These commands cannot launch a player.
 - On permission_required, explain the requested access and ask the user to allow it and return to Echo Muse. On permission_pending, wait for the user. Do not repeat the command or claim success. The device retries once on return and displays the result locally."""
@@ -901,6 +902,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         }
 
         HomeAssistant.announcements.interrupt()
+        HomeAssistant.onVoiceCallStarted { synchronized(dlnaLock) { dlnaRenderer }?.pauseForVoiceCall() ?: false }
         closeSoundPlayer()
 
         // Discard pre-wake audio so the spoken "Hey Muse" wake phrase (and local wake chime)
@@ -1356,6 +1358,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                         ensurePrewarmedVoiceLink(delayMs = 500L)
                         triggerAvatarSync(delayMs = 1_500L)
                     }
+                    HomeAssistant.onVoiceCallEnded { synchronized(dlnaLock) { dlnaRenderer }?.resumeAfterVoiceCall() }
                 }
                 try {
                     if (screenWl?.isHeld == true) screenWl.release()
@@ -1457,6 +1460,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 
         if (wasActive) {
             EarconPlayer.playEndChime()
+            HomeAssistant.onVoiceCallEnded { synchronized(dlnaLock) { dlnaRenderer }?.resumeAfterVoiceCall() }
         }
 
         val tr = trackToRelease
@@ -2053,12 +2057,13 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         val percentParam = mapOf(
             "percent" to Parameter(JsonType.INTEGER, "Absolute percentage from 0 to 100 inclusive."),
         )
+        val checkOwner = {
+            if (store?.matchesPairing(ownerKey) != true || !session.isReadyAndOpen) {
+                throw CommandFailure("unpaired", "Device session is no longer active")
+            }
+        }
         val settings = SettingsCommands(
-            checkOwner = {
-                if (store?.matchesPairing(ownerKey) != true || !session.isReadyAndOpen) {
-                    throw CommandFailure("unpaired", "Device session is no longer active")
-                }
-            },
+            checkOwner = checkOwner,
             report = {
                 val ctx = appContext ?: throw CommandFailure("unavailable", "Device unavailable")
                 val result = _state.value.settings.report()
@@ -2109,7 +2114,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 description = "Set manual system brightness. Zero means minimum, not screen off. Night dim still overrides brightness outside calls.",
                 required = percentParam,
             ) { params -> invokeGuarded("display.set_brightness", params) },
-        ) + settings.commands() + MediaControls.descriptions.map { (name, description) ->
+        ) + settings.commands() + MusicCommands(checkOwner = checkOwner).commands() + MediaControls.descriptions.map { (name, description) ->
             Command(name = name, description = description) { params -> invokeGuarded(name, params) }
         }
     }

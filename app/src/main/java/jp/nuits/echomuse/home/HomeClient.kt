@@ -1,13 +1,16 @@
 package jp.nuits.echomuse.home
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -16,9 +19,12 @@ import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
+import java.io.IOException
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
+
+internal class HomeServiceException(val code: String, override val message: String) : IOException(message)
 
 internal class HomeClient(
     private val retryMs: Long = 1_000,
@@ -46,6 +52,9 @@ internal class HomeClient(
     private var backoff = retryMs
     private var sequence = 1
     private val requests = mutableMapOf<Int, Pair<String, Job>>()
+    private val pendingReplies = mutableMapOf<Int, CompletableDeferred<JSONObject>>()
+    private var pausedPlayerIdForCall: String? = null
+    private var pausedLocalDlnaForCall: Boolean = false
     @Synchronized
     fun refreshCalendarIfStale(minIntervalMs: Long = 30_000L) {
         val action = requestCalendarAction ?: return
@@ -71,6 +80,10 @@ internal class HomeClient(
         socket = null
         requests.values.forEach { it.second.cancel() }
         requests.clear()
+        val offline = HomeServiceException("offline", "Home Assistant is disconnected")
+        val interrupted = pendingReplies.values.toList()
+        pendingReplies.clear()
+        interrupted.forEach { it.completeExceptionally(offline) }
     }
 
     @Synchronized
@@ -226,7 +239,22 @@ internal class HomeClient(
                                             }
                                         }
                                     }
-                                    else -> complete(id, ok)
+                                    else -> {
+                                        val deferred = pendingReplies.remove(id)
+                                        if (deferred != null) {
+                                            if (ok) {
+                                                deferred.complete(message.optJSONObject("result") ?: JSONObject())
+                                            } else {
+                                                val err = message.optJSONObject("error")
+                                                val code = err?.optString("code")?.ifBlank { "service_failed" } ?: "service_failed"
+                                                val msg = err?.optString("message")?.ifBlank { "Home Assistant service call failed" }
+                                                    ?: "Home Assistant service call failed"
+                                                deferred.completeExceptionally(HomeServiceException(code, msg))
+                                            }
+                                        } else {
+                                            complete(id, ok)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -306,5 +334,159 @@ internal class HomeClient(
         val current = mutable.value
         mutable.value = current.copy(pending = current.pending - id,
             failed = if (ok) current.failed - id else current.failed + id)
+    }
+
+    fun configuredMediaPlayerId(): String? = state.value.config?.ids?.get(Slot.MEDIA_PLAYER)
+
+    fun configuredMediaPlayer(): Entity? = configuredMediaPlayerId()?.let { state.value.entities[it] }
+
+    private suspend fun request(payload: JSONObject, expectedSocket: WebSocket? = null): JSONObject {
+        val deferred = CompletableDeferred<JSONObject>()
+        val requestId: Int
+        val ws: WebSocket
+        synchronized(this) {
+            ws = socket ?: throw HomeServiceException("offline", "Home Assistant is not connected")
+            if (mutable.value.link != Link.ONLINE || (expectedSocket != null && ws !== expectedSocket)) {
+                throw HomeServiceException("offline", "Home Assistant connection changed")
+            }
+            requestId = ++sequence
+            pendingReplies[requestId] = deferred
+        }
+        try {
+            if (!ws.send(payload.put("id", requestId).toString())) {
+                throw HomeServiceException("offline", "Failed to send command to Home Assistant")
+            }
+            return withTimeout(commandTimeoutMs) { deferred.await() }
+        } catch (e: TimeoutCancellationException) {
+            throw HomeServiceException("timeout", "Home Assistant request timed out")
+        } finally {
+            // Request IDs start over on reconnect. A previous socket cannot own a new reply.
+            synchronized(this) { pendingReplies.remove(requestId, deferred) }
+        }
+    }
+
+    suspend fun callService(
+        domain: String,
+        service: String,
+        serviceData: JSONObject? = null,
+        targetEntityId: String? = null,
+        returnResponse: Boolean = false,
+        expectedSocket: WebSocket? = null,
+    ): JSONObject {
+        val payload = JSONObject()
+            .put("type", "call_service")
+            .put("domain", domain)
+            .put("service", service)
+        if (serviceData != null && serviceData.length() > 0) {
+            payload.put("service_data", serviceData)
+        }
+        if (!targetEntityId.isNullOrBlank()) {
+            payload.put("target", JSONObject().put("entity_id", targetEntityId))
+        }
+        if (returnResponse) payload.put("return_response", true)
+        return request(payload, expectedSocket)
+    }
+
+    suspend fun playMusic(
+        query: String,
+        mediaType: String? = null,
+        artist: String? = null,
+        album: String? = null,
+        enqueue: String? = null,
+        radioMode: Boolean? = null,
+    ): JSONObject {
+        val playerId = configuredMediaPlayerId()
+            ?: throw HomeServiceException("unconfigured", "Configure a media_player entity in Home Assistant settings first")
+        clearCallAutoResume()
+        val data = JSONObject().put("media_id", query)
+        if (!mediaType.isNullOrBlank()) data.put("media_type", mediaType)
+        if (!artist.isNullOrBlank()) data.put("artist", artist)
+        if (!album.isNullOrBlank()) data.put("album", album)
+        if (!enqueue.isNullOrBlank()) data.put("enqueue", enqueue)
+        if (radioMode != null) data.put("radio_mode", radioMode)
+        return callService("music_assistant", "play_media", serviceData = data, targetEntityId = playerId)
+    }
+
+    suspend fun searchMusic(
+        query: String,
+        mediaType: String? = null,
+        artist: String? = null,
+        album: String? = null,
+        limit: Int = 5,
+    ): JSONObject {
+        val (playerId, connection) = synchronized(this) {
+            val player = configuredMediaPlayerId()
+                ?: throw HomeServiceException("unconfigured", "Configure a Music Assistant player first")
+            player to (socket ?: throw HomeServiceException("offline", "Home Assistant is not connected"))
+        }
+        val entry = request(
+            JSONObject().put("type", "config/entity_registry/get").put("entity_id", playerId),
+            connection,
+        )
+        val entryId = entry.opt("config_entry_id") as? String
+        if (entry.optString("platform") != "music_assistant" || entryId.isNullOrBlank()) {
+            throw HomeServiceException("invalid_player", "Select a player provided by Music Assistant")
+        }
+        val data = JSONObject()
+            .put("config_entry_id", entryId)
+            .put("name", query)
+            .put("limit", limit.coerceIn(1, 10))
+        if (!mediaType.isNullOrBlank()) data.put("media_type", JSONArray().put(mediaType))
+        if (!artist.isNullOrBlank()) data.put("artist", artist)
+        if (!album.isNullOrBlank()) data.put("album", album)
+        return callService("music_assistant", "search", serviceData = data,
+            returnResponse = true, expectedSocket = connection)
+    }
+
+    suspend fun mediaControl(service: String, serviceData: JSONObject? = null): JSONObject {
+        val playerId = configuredMediaPlayerId()
+            ?: throw HomeServiceException("unconfigured", "Configure a media_player entity in Home Assistant settings first")
+        if (service in setOf("media_play", "media_pause", "media_play_pause", "media_stop")) {
+            clearCallAutoResume()
+        }
+        return callService("media_player", service, serviceData = serviceData, targetEntityId = playerId)
+    }
+
+    @Synchronized
+    fun clearCallAutoResume() {
+        pausedPlayerIdForCall = null
+        pausedLocalDlnaForCall = false
+    }
+
+    fun pauseForVoiceCall(pauseLocalDlna: () -> Boolean) {
+        val localPaused = runCatching { pauseLocalDlna() }.getOrDefault(false)
+        val haPlayerId: String? = synchronized(this) {
+            pausedLocalDlnaForCall = localPaused
+            val id = configuredMediaPlayerId()
+            val playing = id != null && mutable.value.link == Link.ONLINE && mutable.value.entities[id]?.isPlaying == true
+            if (playing) {
+                pausedPlayerIdForCall = id
+                id
+            } else {
+                pausedPlayerIdForCall = null
+                null
+            }
+        }
+        if (haPlayerId != null) {
+            scope.launch {
+                runCatching { callService("media_player", "media_pause", targetEntityId = haPlayerId) }
+            }
+        }
+    }
+
+    fun resumeAfterVoiceCall(resumeLocalDlna: () -> Unit) {
+        val (haPlayerId, localPaused) = synchronized(this) {
+            val pair = pausedPlayerIdForCall to pausedLocalDlnaForCall
+            pausedPlayerIdForCall = null
+            pausedLocalDlnaForCall = false
+            pair
+        }
+        if (haPlayerId != null) {
+            scope.launch {
+                runCatching { callService("media_player", "media_play", targetEntityId = haPlayerId) }
+            }
+        } else if (localPaused) {
+            runCatching { resumeLocalDlna() }
+        }
     }
 }
