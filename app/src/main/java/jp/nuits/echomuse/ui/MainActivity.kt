@@ -64,6 +64,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import jp.nuits.echomuse.home.HomeAssistant
 import jp.nuits.echomuse.service.CallPhase
+import jp.nuits.echomuse.service.ConversationMode
 import jp.nuits.echomuse.service.CommandPermissions
 import jp.nuits.echomuse.service.EchoMuseRuntime
 import jp.nuits.echomuse.service.EchoMuseService
@@ -271,6 +272,7 @@ class MainActivity : Activity() {
     private lateinit var motion: StandbyMotion
     private lateinit var dashboardImage: ImageView
     private lateinit var suspendedImage: ImageView
+    private lateinit var callImage: ImageView
     private lateinit var wallpaperSettings: WallpaperSettings
     private var homeDialog: AlertDialog? = null
     private lateinit var clockTextView: TextView
@@ -279,6 +281,8 @@ class MainActivity : Activity() {
     private lateinit var nightButton: TextView
     private lateinit var settingsNightButton: TextView
 
+    private lateinit var callScrim: View
+    private lateinit var callBodyFrame: FrameLayout
     private lateinit var callHeaderText: TextView
     private lateinit var callLiveVideoView: TextureView
     private lateinit var callAvatarImage: ImageView
@@ -287,8 +291,10 @@ class MainActivity : Activity() {
     private lateinit var captionTextView: TextView
     private lateinit var jumpLatestBtn: TextView
     private lateinit var bargeInBtn: TextView
+    private lateinit var hangupBtn: TextView
     private lateinit var callName: TextView
     private lateinit var callMode: TextView
+    private var callAvatarOnLeft: Boolean? = null
 
     // Avatar & live H.264 media state
     private lateinit var standbyPortrait: FrameLayout
@@ -325,7 +331,7 @@ class MainActivity : Activity() {
     private lateinit var pairStatus: TextView
     private lateinit var wakeSwitch: android.widget.Switch
     private lateinit var layoutSwapSwitch: android.widget.Switch
-    private lateinit var modeButtons: List<TextView>
+    private lateinit var modeButtons: Map<ConversationMode, TextView>
     private lateinit var sensitivityButtons: Map<WakeSensitivity, TextView>
 
     private var userScrolledUp = false
@@ -558,7 +564,7 @@ class MainActivity : Activity() {
         callContainer = buildCallLayout()
         setupContainer = buildSetupLayout()
         suspendedPanel = buildSuspendedLayout()
-        wallpaperSettings = WallpaperSettings(this, uiScope, dashboardImage, suspendedImage)
+        wallpaperSettings = WallpaperSettings(this, uiScope, dashboardImage, suspendedImage, callImage)
         settingsOverlay = buildSettingsOverlay()
 
         perimeterView = PerimeterFrameView(this)
@@ -758,19 +764,30 @@ class MainActivity : Activity() {
 
     private fun buildCallLayout() = FrameLayout(this).apply {
         visibility = View.GONE
-        setBackgroundColor(0xFF11172E.toInt())
+        callImage = ImageView(context).apply {
+            setImageResource(R.drawable.lake)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+        }
+        addView(callImage, MATCH_PARENT, MATCH_PARENT)
+        callScrim = View(context)
+        addView(callScrim, MATCH_PARENT, MATCH_PARENT)
         callName = label("", 24, true).apply {
             gravity = Gravity.CENTER_VERTICAL
             icon(R.drawable.ic_wave, 34, mint)
+            visibility = View.GONE
         }
-        place(callName, 484, 28, 276, 54)
-        callMode = label("", 18).apply { setTextColor(0xFFB4C1DF.toInt()); gravity = Gravity.END or Gravity.CENTER_VERTICAL }
-        place(callMode, 768, 28, 152, 54)
-        val callBodyFrame = FrameLayout(context).apply {
+        place(callName, 36, 28, 276, 54)
+        callMode = label("", 18).apply {
+            setTextColor(0xFFB4C1DF.toInt())
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+        }
+        place(callMode, 324, 28, 152, 54)
+        callBodyFrame = FrameLayout(context).apply {
             outlineProvider = roundedOutline(210f)
             clipToOutline = true
         }
-        place(callBodyFrame, 30, 30, 420, 420)
+        place(callBodyFrame, 510, 30, 420, 420)
         callLiveVideoView = TextureView(context).apply {
             visibility = View.GONE
             surfaceTextureListener = object : TextureView.SurfaceTextureListener {
@@ -816,7 +833,7 @@ class MainActivity : Activity() {
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
             setTextColor(mint)
         }
-        place(callHeaderText, 484, 88, 436, 58)
+        place(callHeaderText, 36, 28, 440, 58)
         captionScrollView = ScrollView(context).apply {
             setPadding(0, 6, 0, 6)
             isVerticalScrollBarEnabled = true
@@ -832,10 +849,11 @@ class MainActivity : Activity() {
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f)
                 setLineSpacing(dp(6).toFloat(), 1.15f)
                 setTextColor(0xFFFFFFFF.toInt())
+                setShadowLayer(4f, 0f, 1f, 0xCC000000.toInt())
             }
             addView(captionTextView, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
-        place(captionScrollView, 484, 146, 436, 220)
+        place(captionScrollView, 36, 88, 440, 278)
         jumpLatestBtn = TextView(context).apply {
             text = "↓ 最新へ"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
@@ -851,7 +869,7 @@ class MainActivity : Activity() {
                 captionScrollView.post { captionScrollView.fullScroll(View.FOCUS_DOWN) }
             }
         }
-        place(jumpLatestBtn, 755, 308, 160, 54)
+        place(jumpLatestBtn, 316, 308, 160, 54)
         bargeInBtn = label("割り込む", 22, true).apply {
             setTextColor(ink)
             background = roundedBg(mint, 32f)
@@ -859,15 +877,40 @@ class MainActivity : Activity() {
                 if (EchoMuseRuntime.state.value.callPhase == CallPhase.SPEAKING) EchoMuseRuntime.bargeInCall()
             }
         }
-        place(bargeInBtn, 484, 382, 190, 64)
-        val hangup = label("終了", 23, true).apply {
+        place(bargeInBtn, 36, 382, 190, 64)
+        hangupBtn = label("終了", 23, true).apply {
             background = roundedBg(0xFFFA686D.toInt(), 32f)
             setTextColor(0xFF240D14.toInt())
             icon(R.drawable.ic_phone, 26, 0xFF240D14.toInt())
             setPadding(33, 0, 33, 0)
             setOnClickListener { EchoMuseRuntime.hangupCall() }
         }
-        place(hangup, 766, 382, 154, 64)
+        place(hangupBtn, 322, 382, 154, 64)
+        applyCallSide(avatarLeft = false)
+    }
+
+    private fun applyCallSide(avatarLeft: Boolean) {
+        if (callAvatarOnLeft == avatarLeft) return
+        callAvatarOnLeft = avatarLeft
+        callScrim.background = GradientDrawable(
+            GradientDrawable.Orientation.LEFT_RIGHT,
+            if (avatarLeft) intArrayOf(0x580A1224, 0xB80A1224.toInt(), 0xD80A1224.toInt())
+            else intArrayOf(0xD80A1224.toInt(), 0xB80A1224.toInt(), 0x580A1224),
+        )
+        fun placeAtX(view: View, x: Int) {
+            val lp = view.layoutParams as FrameLayout.LayoutParams
+            if (lp.leftMargin != x) {
+                lp.leftMargin = x
+                view.requestLayout()
+            }
+        }
+        val textX = if (avatarLeft) 484 else 36
+        placeAtX(callBodyFrame, if (avatarLeft) 30 else 510)
+        placeAtX(callHeaderText, textX)
+        placeAtX(captionScrollView, textX)
+        placeAtX(jumpLatestBtn, textX + 280)
+        placeAtX(bargeInBtn, textX)
+        placeAtX(hangupBtn, textX + 286)
     }
 
     private fun buildSetupLayout() = FrameLayout(this).apply {
@@ -937,11 +980,9 @@ class MainActivity : Activity() {
             addView(button, LinearLayout.LayoutParams(WRAP_CONTENT, 48).apply { marginStart = 14 })
             return button
         }
-        val modes = row("通話モード")
-        modeButtons = listOf("音声", "映像").mapIndexed { index, name ->
-            modes.option(name) {
-                EchoMuseRuntime.setVideoCallMode(index == 1)
-            }
+        val modes = row("会話モード")
+        modeButtons = ConversationMode.entries.associateWith { mode ->
+            modes.option(mode.label) { EchoMuseRuntime.setConversationMode(mode) }
         }
         fun toggle(title: String, change: (Boolean) -> Unit): android.widget.Switch {
             val line = row(title)
@@ -1062,6 +1103,7 @@ class MainActivity : Activity() {
             lastRenderedStage = stage
             window.applyImmersiveFullscreen()
             if (stage == ScreenStage.CALL) {
+                applyCallSide(motion.isSwapped)
                 homeDialog?.dismiss()
                 wallpaperSettings.dismiss()
                 // Always dismiss settings overlay when a call starts so the Hang-up button is never covered.
@@ -1187,7 +1229,7 @@ class MainActivity : Activity() {
     private fun renderCall(st: EchoMuseUiState) {
         callName.text = st.museName
         callMode.text = when {
-            !st.activeVideoCall -> "音声通話"
+            !st.activeVideoCall -> st.activeMode.label
             st.liveVideoActive -> "映像通話  •  LIVE"
             else -> "映像通話"
         }
@@ -1313,7 +1355,7 @@ class MainActivity : Activity() {
         wakeSwitch.isChecked = st.wakeWordEnabled
         layoutSwapSwitch.isChecked = st.settings.layoutSwap
         sensitivityButtons.forEach { (level, button) -> button.selectOption(level == st.wakeSensitivity) }
-        modeButtons.forEachIndexed { i, button -> button.selectOption((i == 1) == st.videoCallEnabled) }
+        modeButtons.forEach { (mode, button) -> button.selectOption(mode == st.settings.mode) }
         tokenStatus.text = if (st.hasSdkToken) "登録済み" else "未登録"
         pairStatus.text = st.bleName + " ・ " + if (st.isPaired) st.linkStatusText else "未接続"
     }

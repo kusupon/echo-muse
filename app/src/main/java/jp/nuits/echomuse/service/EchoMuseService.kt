@@ -138,7 +138,7 @@ data class EchoMuseUiState(
     val transcriptText: String = "",
     val hangupSeconds: Int = 0,
     val pinnedNotice: String = "",
-    val activeVideoCall: Boolean = false,
+    val activeMode: ConversationMode = ConversationMode.AUDIO,
     val avatarAssets: AvatarAssets = AvatarAssets(),
     val liveVideoActive: Boolean = false,
     val liveVideoWidth: Int = 0,
@@ -150,7 +150,7 @@ data class EchoMuseUiState(
     val postHangupGuardUntilElapsedMs: Long = 0L,
 ) {
     val nightDimEnabled get() = settings.nightMode
-    val videoCallEnabled get() = settings.video
+    val activeVideoCall get() = activeMode == ConversationMode.VIDEO
     val wakeWordEnabled get() = settings.wakeWord
     val wakeSensitivity get() = settings.sensitivity
 
@@ -341,7 +341,7 @@ object EchoMuseRuntime {
 
 A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x480 touchscreen, dual-microphone array, speaker, and local Hey Muse wake-word detection.
 
-- Supports hands-free realtime voice conversations and live captions on screen.
+- Supports realtime voice (audio) and video (video). Use settings.set_call_mode to select the next conversation mode.
 - Supports `echomuse.health` to inspect `sdk_version`, uptime, memory, and wake-word status.
 - Use settings.get and settings.set_* for persistent device preferences. Night mode dims the display outside calls. Changing call mode affects the next call. Disabling Hey Muse leaves tap-to-talk available.
 - Use dashboard.get and dashboard.set_* to configure displayed entities, icons and units. These commands do not control appliances. Never request tokens or change pairing. Ask for the exact entity ID if unknown.
@@ -398,8 +398,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         return next
     }
 
-    fun setVideoCallMode(enabled: Boolean) {
-        changeSettings { it.copy(video = enabled) }
+    fun setConversationMode(mode: ConversationMode) {
+        changeSettings { it.copy(mode = mode) }
     }
 
     internal fun attachStoreForTest(
@@ -845,7 +845,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             return
         }
 
-        val useVideoCall = _state.value.videoCallEnabled
+        val mode = _state.value.settings.mode
+        val useVideoCall = mode == ConversationMode.VIDEO
         val callGen: Long
         synchronized(callLock) {
             if (activeCallGen != 0L) {
@@ -876,7 +877,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             if (isCallGenActive(callGen)) {
                 s.copy(
                     callPhase = CallPhase.CONNECTING,
-                    activeVideoCall = useVideoCall,
+                    activeMode = mode,
                     hangupSeconds = 0,
                     transcriptText = "",
                     liveVideoActive = false,

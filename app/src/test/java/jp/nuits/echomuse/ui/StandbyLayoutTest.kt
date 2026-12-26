@@ -22,6 +22,7 @@ import android.widget.Spinner
 import android.widget.TextView
 import jp.nuits.echomuse.R
 import jp.nuits.echomuse.service.CallPhase
+import jp.nuits.echomuse.service.ConversationMode
 import jp.nuits.echomuse.service.EchoMuseRuntime
 import jp.nuits.echomuse.service.EchoMuseUiState
 import jp.nuits.echomuse.service.ErrorSeverity
@@ -81,9 +82,14 @@ class StandbyLayoutTest {
     @Test fun modeAndNightChangesApplyAfterTheCurrentCall() {
         val voice = paired.copy(callPhase = CallPhase.LISTENING)
         render(voice)
-        val updated = voice.settings.copy(video = true, nightMode = true, wakeWord = false)
+        val updated = voice.settings.copy(mode = ConversationMode.VIDEO, nightMode = true, wakeWord = false)
         render(voice.copy(settings = updated))
         assertEquals("音声通話", (view("callMode") as TextView).text)
+        assertEquals(View.GONE, view("callName").visibility)
+        assertEquals(View.GONE, view("callMode").visibility)
+        val captionParams = view("captionScrollView").layoutParams as android.widget.FrameLayout.LayoutParams
+        val avatarParams = (view("callAvatarImage").parent as View).layoutParams as android.widget.FrameLayout.LayoutParams
+        assertTrue(captionParams.leftMargin < avatarParams.leftMargin)
         assertEquals(View.GONE, view("dimScrimView").visibility)
         assertEquals(View.GONE, view("callLiveVideoView").visibility)
         render(paired.copy(settings = updated))
@@ -91,7 +97,7 @@ class StandbyLayoutTest {
         assertTrue(view("talk").isEnabled)
         ReflectionHelpers.callInstanceMethod<Unit>(activity, "openSettings")
         assertFalse((view("wakeSwitch") as android.widget.Switch).isChecked)
-        render(voice.copy(settings = updated, activeVideoCall = true))
+        render(voice.copy(settings = updated, activeMode = ConversationMode.VIDEO))
         assertEquals("映像通話", (view("callMode") as TextView).text)
     }
 
@@ -344,5 +350,37 @@ class StandbyLayoutTest {
         assertFalse(portrait.isEnabled)
         assertFalse(view("talk").isEnabled)
         assertTrue((view("pinnedNoticeView") as TextView).text.contains("本体上部"))
+    }
+
+    @Test fun callScreenMatchesStandbyAvatarSide() {
+        val motion = ReflectionHelpers.getField<StandbyMotion>(activity, "motion")
+        val caption = view("captionScrollView")
+        val avatar = view("callBodyFrame")
+        val header = view("callHeaderText")
+        val bargeIn = view("bargeInBtn")
+        val hangup = view("hangupBtn")
+        val jumpLatest = view("jumpLatestBtn")
+        fun leftOf(v: View) = (v.layoutParams as android.widget.FrameLayout.LayoutParams).leftMargin
+
+        // Default (not swapped): standby avatar is on the right -> call avatar on right, caption on left.
+        ReflectionHelpers.setField(motion, "swapped", false)
+        render(paired.copy(callPhase = CallPhase.LISTENING))
+        assertEquals(510, leftOf(avatar))
+        assertEquals(36, leftOf(header))
+        assertEquals(36, leftOf(caption))
+        assertEquals(36, leftOf(bargeIn))
+        assertEquals(322, leftOf(hangup))
+        assertEquals(316, leftOf(jumpLatest))
+
+        // Swapped: standby avatar is on the left -> call avatar on left, caption on right.
+        render(paired)
+        ReflectionHelpers.setField(motion, "swapped", true)
+        render(paired.copy(callPhase = CallPhase.LISTENING))
+        assertEquals(30, leftOf(avatar))
+        assertEquals(484, leftOf(header))
+        assertEquals(484, leftOf(caption))
+        assertEquals(484, leftOf(bargeIn))
+        assertEquals(770, leftOf(hangup))
+        assertEquals(764, leftOf(jumpLatest))
     }
 }

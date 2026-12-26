@@ -60,7 +60,7 @@ class SettingsCommandsTest {
             call("settings.set_sensitivity", "level" to "high")
         }
         settings = DeviceSettings.load(context)
-        assertEquals(DeviceSettings(true, true, false, WakeSensitivity.HIGH, layoutSwap = false), settings)
+        assertEquals(DeviceSettings(true, ConversationMode.VIDEO, false, WakeSensitivity.HIGH, layoutSwap = false), settings)
         val reply = call("settings.get")
         assertTrue(reply.getBoolean("night_mode"))
         assertFalse(reply.getBoolean("layout_swap"))
@@ -73,6 +73,15 @@ class SettingsCommandsTest {
         assertEquals(8, reply.length())
         call("settings.set_sensitivity", "level" to "default")
         assertEquals(WakeSensitivity.DEFAULT, DeviceSettings.load(context).sensitivity)
+    }
+
+    @Test fun preservesLegacyVideoAfterRestart() {
+        val prefs = context.getSharedPreferences("device_settings", android.content.Context.MODE_PRIVATE)
+        prefs.edit().putBoolean("video", true).apply()
+        settings = DeviceSettings.load(context)
+        assertEquals(ConversationMode.VIDEO, settings.mode)
+        call("settings.set_call_mode", "mode" to "audio")
+        assertEquals(ConversationMode.AUDIO, DeviceSettings.load(context).mode)
     }
 
     @Test fun rejectsUnauthorizedAndInvalidChanges() {

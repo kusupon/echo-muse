@@ -40,6 +40,7 @@ internal class WallpaperSettings(
     private val scope: CoroutineScope,
     private val dashboard: ImageView,
     private val suspended: ImageView,
+    private val call: ImageView? = null,
 ) {
     companion object {
         const val PICK_IMAGE = 2002
@@ -62,6 +63,7 @@ internal class WallpaperSettings(
             store.current.collect { bitmap ->
                 dashboard.display(bitmap)
                 suspended.display(bitmap)
+                call?.display(bitmap)
             }
         }
         scope.launch {

@@ -20,6 +20,7 @@ internal class StandbyMotion(
     private var held = false
     private var swapEnabled = true
     private var swapped = false
+    val isSwapped get() = swapped
     private var drift = 0
     private val shifts = listOf(4f to -3f, -3f to 4f, 3f to 3f, -4f to -4f)
     private var nextShift = 0L

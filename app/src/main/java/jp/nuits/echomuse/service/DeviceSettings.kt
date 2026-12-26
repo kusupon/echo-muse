@@ -5,10 +5,15 @@ import jp.nuits.muse.protocol.CommandFailure
 import jp.nuits.muse.wakeword.WakeSensitivity
 import org.json.JSONObject
 
+enum class ConversationMode(val key: String, val label: String) {
+    AUDIO("audio", "音声通話"),
+    VIDEO("video", "映像通話"),
+}
+
 // These preferences belong to the display, independent of Muse pairing and HA credentials.
 data class DeviceSettings(
     val nightMode: Boolean = false,
-    val video: Boolean = false,
+    val mode: ConversationMode = ConversationMode.AUDIO,
     val wakeWord: Boolean = true,
     val sensitivity: WakeSensitivity = WakeSensitivity.DEFAULT,
     val layoutSwap: Boolean = true,
@@ -20,9 +25,11 @@ data class DeviceSettings(
         fun load(context: Context): DeviceSettings {
             val prefs = preferences(context)
             val level = prefs.getString("sensitivity", null)
+            val savedMode = prefs.getString("call_mode", null)
             return DeviceSettings(
                 nightMode = prefs.getBoolean("night_mode", false),
-                video = prefs.getBoolean("video", false),
+                mode = ConversationMode.entries.find { it.key == savedMode }
+                    ?: if (prefs.getBoolean("video", false)) ConversationMode.VIDEO else ConversationMode.AUDIO,
                 wakeWord = prefs.getBoolean("wake_word", true),
                 sensitivity = WakeSensitivity.entries.find { it.name == level } ?: WakeSensitivity.DEFAULT,
                 layoutSwap = prefs.getBoolean("layout_swap", true),
@@ -33,7 +40,8 @@ data class DeviceSettings(
     fun save(context: Context) {
         preferences(context).edit()
             .putBoolean("night_mode", nightMode)
-            .putBoolean("video", video)
+            .putString("call_mode", mode.key)
+            .putBoolean("video", mode == ConversationMode.VIDEO)
             .putBoolean("wake_word", wakeWord)
             .putString("sensitivity", sensitivity.name)
             .putBoolean("layout_swap", layoutSwap)
@@ -43,7 +51,7 @@ data class DeviceSettings(
     internal fun report(): JSONObject = JSONObject()
         .put("night_mode", nightMode)
         .put("layout_swap", layoutSwap)
-        .put("call_mode", if (video) "video" else "audio")
+        .put("call_mode", mode.key)
         .put("wake_word_enabled", wakeWord)
         .put("sensitivity", sensitivity.name.lowercase())
 
@@ -53,11 +61,8 @@ data class DeviceSettings(
             "settings.set_night_mode" -> copy(nightMode = enabled())
             "settings.set_layout_swap" -> copy(layoutSwap = enabled())
             "settings.set_wake_word" -> copy(wakeWord = enabled())
-            "settings.set_call_mode" -> copy(video = when (args.opt("mode")) {
-                "video" -> true
-                "audio" -> false
-                else -> invalidSetting("mode must be audio or video")
-            })
+            "settings.set_call_mode" -> copy(mode = ConversationMode.entries.find { it.key == args.opt("mode") }
+                ?: invalidSetting("mode must be audio or video"))
             "settings.set_sensitivity" -> copy(sensitivity = when (args.opt("level")) {
                 "low" -> WakeSensitivity.LOW
                 "default" -> WakeSensitivity.DEFAULT
